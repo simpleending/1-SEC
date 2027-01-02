@@ -38,6 +38,7 @@ func readLDIF(r io.Reader, source string) (*Directory, error) {
 	d := newDirectory(source)
 	d.accessWhy = "the file does not hold nTSecurityDescriptor"
 	entry, line, values, entries, broken, outside := (*Entry)(nil), []byte(nil), 0, 0, 0, 0
+	ended := "" // why the search stopped early
 	more := true
 	flush := func() { // ends a line
 		if len(line) == 0 {
@@ -52,6 +53,10 @@ func readLDIF(r io.Reader, source string) (*Directory, error) {
 			outside++ // a file or address, which is never opened
 		case strings.EqualFold(name, "dn"):
 			entry, values = &Entry{DN: string(value), Attrs: map[string][][]byte{}}, 0
+		case entry == nil && strings.EqualFold(name, "result"): // ldapsearch ends with it; 0 is good
+			if code, _, _ := strings.Cut(string(value), " "); code != "0" {
+				ended = plain(string(value))
+			}
 		case entry == nil: // version: 1
 		case strings.EqualFold(name, "changetype") && !strings.EqualFold(string(value), "add"):
 			entry = nil // a change and no state
@@ -101,6 +106,10 @@ func readLDIF(r io.Reader, source string) (*Directory, error) {
 	if broken > 0 {
 		d.cut = true
 		d.Notes = append(d.Notes, fmt.Sprintf("%d lines are not in LDIF form and were left out", broken))
+	}
+	if ended != "" {
+		d.cut = true
+		d.Notes = append(d.Notes, "the search that wrote the file did not read everything: "+ended)
 	}
 	if outside > 0 {
 		d.Notes = append(d.Notes, fmt.Sprintf("%d values stand in other files or addresses, which are not opened", outside))

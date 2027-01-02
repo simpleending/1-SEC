@@ -2,6 +2,7 @@ package exposure
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -126,6 +127,19 @@ func TestUsesInOtherLanguages(t *testing.T) {
 	}
 	if err := r.AddUses(filepath.Join(dir, "web", "package-lock.json"), nil); err == nil {
 		t.Error("one file was taken for a folder")
+	}
+}
+
+// In a packed file many imports stand in one line.
+func TestImportsInOneLine(t *testing.T) {
+	s := &sources{wanted: map[string]map[string]bool{"npm": {"one": true, "two": true, "three": true}}, mentions: map[string][]mention{}}
+	s.textFile("npm", "a.js", []byte("a;import 'one';b;import 'two'\n// import 'three'; import 'three'\nimport 'three'\n"))
+	var got []string
+	for _, m := range s.mentions["npm"] {
+		got = append(got, fmt.Sprint(m.name, m.line))
+	}
+	if strings.Join(got, " ") != "one1 two1 three3" {
+		t.Error(got)
 	}
 }
 

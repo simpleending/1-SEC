@@ -141,10 +141,15 @@ type liveAnswer struct {
 	why    string // why there is no answer
 }
 
+// Routes with these words in their name change something in many applications,
+// although they are read.
+const changingWords = `(?i:log[_-]?out|log[_-]?off|sign[_-]?out|sign[_-]?off|delete|remove|destroy|purge|clear|reset|revoke|unsubscribe|deactivate|disable|activate|enable|cancel|confirm|approve|accept|reject|decline|start|stop|restart|shutdown|reboot|run|execute|trigger|send|resend|rotate|flush|migrate|create|update|set|add|import|pay|checkout|publish)(?:[^a-z]|$)`
+
 var (
-	// Such addresses change something in many applications, although they are read.
-	changesByPath = regexp.MustCompile(`(?i)(?:^|[/_.-])(?:log-?out|log-?off|sign-?out|sign-?off|delete|remove|destroy|purge|clear|reset|revoke|unsubscribe|deactivate|disable|activate|enable|cancel|confirm|approve|accept|reject|decline|start|stop|restart|shutdown|reboot|run|execute|trigger|send|resend|rotate|flush|migrate|import|pay|checkout|publish)(?:[/_.-]|$)`)
-	changesByName = regexp.MustCompile(`^(?i:log_?out|sign_?out|delete|remove|destroy|purge|clear|reset|revoke|unsubscribe|deactivate|disable|activate|enable|cancel|confirm|approve|accept|reject|start|stop|restart|run|execute|trigger|send|create|update|set|add|import|publish)(?:[A-Z_.-]|$)`)
+	changesByPath = regexp.MustCompile(`(?:^|[/_.:-])` + changingWords)
+	changesByName = regexp.MustCompile(`^` + changingWords)
+	pathParameter = regexp.MustCompile(`\{[^}]*\}`)
+	innerWord     = regexp.MustCompile(`([a-z0-9])([A-Z])`) // the second word of userDelete
 	// These head lines steer servers and proxies, or turn a GET into something else.
 	steeringHeader = regexp.MustCompile(`(?i)^(?:host|connection|content-length|transfer-encoding|te|trailer|upgrade|expect|proxy-.*|x-http-method.*|x-method-override|x-original-.*|x-rewrite-.*|x-forwarded-.*|forwarded)$`)
 	versionNumber  = regexp.MustCompile(`\d+\.\d+`)
@@ -251,6 +256,13 @@ func (s *apiSchema) allParameterNames() []string {
 	return names
 }
 
+// mayChange goes by the name of a route and its operationId. The names of
+// parameters say nothing about it.
+func mayChange(path, id string) bool {
+	path = innerWord.ReplaceAllString(pathParameter.ReplaceAllString(path, "{}"), "$1-$2")
+	return changesByPath.MatchString(path) || changesByName.MatchString(id)
+}
+
 // livePlan prepares one request for each operation that reads.
 func (s *apiSchema) livePlan(report *LiveReport, base *url.URL, o LiveOptions) ([]*liveCall, error) {
 	var calls []*liveCall
@@ -288,7 +300,7 @@ func (s *apiSchema) livePlan(report *LiveReport, base *url.URL, o LiveOptions) (
 			return skip == path || open && strings.HasPrefix(path, start)
 		}):
 			why, call.route.Left = "you left it out", true
-		case changesByPath.MatchString(path) || changesByName.MatchString(id):
+		case mayChange(path, id):
 			why = "its name says that it may change something"
 		default:
 			why = s.fillCall(call, base, path, item, node, o)

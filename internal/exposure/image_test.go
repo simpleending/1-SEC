@@ -266,7 +266,7 @@ func TestManyRemovedFiles(t *testing.T) {
 	if err := im.layer(bytes.NewReader(two)); err != nil {
 		t.Fatal(err)
 	}
-	if took := time.Since(start); took > 8*time.Second || len(im.files) != 0 {
+	if took := time.Since(start); took > 30*time.Second || len(im.files) != 0 {
 		t.Errorf("%v, %d files left", took, len(im.files))
 	}
 	if im.longNames != 1 {

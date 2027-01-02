@@ -37,6 +37,21 @@ func TestCertificateOutput(t *testing.T) {
 	wants(t, show(a, true), `"source": "crt.sh"`, `"new": [`, `"new_name": true`, `"earlier_issuers"`, `"other_service": true`)
 }
 
+// A daily job must not stay quiet when a part was not read.
+func TestCertificateExitCode(t *testing.T) {
+	fresh := []maildomain.NewCertificate{{Name: "a"}}
+	for _, c := range []struct {
+		complete, remembered bool
+		fresh                []maildomain.NewCertificate
+		want                 int
+	}{{true, true, nil, 0}, {true, true, fresh, 1}, {false, true, nil, 1}, {false, false, nil, 0}} {
+		a := certificateAnswer{CertificateList: &maildomain.CertificateList{Complete: c.complete}, New: c.fresh}
+		if got := a.code(c.remembered); got != c.want {
+			t.Errorf("%+v: %d", c, got)
+		}
+	}
+}
+
 func TestCertificateOptions(t *testing.T) {
 	for _, args := range [][]string{
 		{"company.example", "--remember", "x.json"}, {"company.example", "--certificates", "--list-names"}, {"company.example", "--certificates", "--age"}, {"company.example", "--certificates", "--report", "x"},

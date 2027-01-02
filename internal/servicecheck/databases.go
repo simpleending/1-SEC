@@ -210,19 +210,20 @@ func (v *server) hbaFile(name string, depth int) (rules []hbaRule) {
 		v.miss(name, orDepth(err))
 		return nil
 	}
-	number, start, whole := 0, 0, ""
+	number, start := 0, 0
+	var whole strings.Builder
 	for line := range strings.Lines(text) {
 		number++
-		if whole == "" {
+		if whole.Len() == 0 {
 			start = number
 		}
 		line = strings.TrimRight(line, "\r\n")
 		if before, ok := strings.CutSuffix(line, `\`); ok { // goes on in the next line
-			whole += before + " "
+			whole.WriteString(before + " ")
 			continue
 		}
-		fields := hbaFields(whole + line)
-		whole = ""
+		fields := hbaFields(whole.String() + line)
+		whole.Reset()
 		if len(fields) == 0 {
 			continue
 		}
@@ -302,8 +303,18 @@ func hbaReach(address, mask string) int {
 // joins the names before and after it.
 func hbaFields(line string) (fields []string) {
 	var field strings.Builder
-	quoted, begun := false, false
+	quoted, begun, ended := false, false, false
 	for _, r := range line {
+		if (r == ' ' || r == '\t') && !quoted {
+			ended = begun && !strings.HasSuffix(field.String(), ",")
+			continue
+		}
+		if ended && r != ',' && r != '#' {
+			fields = append(fields, field.String())
+			field.Reset()
+			begun = false
+		}
+		ended = false
 		switch {
 		case r == '"':
 			quoted, begun = !quoted, true
@@ -312,15 +323,6 @@ func hbaFields(line string) (fields []string) {
 				fields = append(fields, field.String())
 			}
 			return fields
-		case (r == ' ' || r == '\t') && !quoted:
-			if begun && !strings.HasSuffix(field.String(), ",") {
-				fields = append(fields, field.String())
-				field.Reset()
-				begun = false
-			}
-		case r == ',' && !quoted && !begun && len(fields) > 0: // a space stood before the comma
-			field.WriteString(fields[len(fields)-1] + ",")
-			fields, begun = fields[:len(fields)-1], true
 		default:
 			field.WriteRune(r)
 			begun = true
@@ -495,7 +497,8 @@ func (v *server) mysqlFile(name string, settings map[string]string, depth int) (
 			continue
 		}
 		if line[0] == '[' {
-			part := strings.ToLower(strings.Trim(line, "[] \t"))
+			part, _, _ := strings.Cut(line[1:], "]") // a comment can follow
+			part = strings.ToLower(strings.TrimSpace(part))
 			ours = mysqlServerPart.MatchString(part)
 			found = found || ours && part != "client-server" && part != "galera"
 			continue
@@ -503,10 +506,7 @@ func (v *server) mysqlFile(name string, settings map[string]string, depth int) (
 		if !ours {
 			continue
 		}
-		key, value, _ := strings.Cut(line, "=")
-		if cut := strings.Index(value, " #"); cut >= 0 {
-			value = value[:cut]
-		}
+		key, value, _ := strings.Cut(withoutComment(line), "=")
 		key = strings.ReplaceAll(strings.ToLower(strings.TrimSpace(key)), "-", "_")
 		key = strings.TrimPrefix(key, "loose_")
 		value = strings.Trim(strings.TrimSpace(value), `"'`)
@@ -518,6 +518,25 @@ func (v *server) mysqlFile(name string, settings map[string]string, depth int) (
 		settings[key] = value
 	}
 	return found
+}
+
+// withoutComment cuts a line at the first # outside quotes, as MySQL does.
+func withoutComment(line string) string {
+	quote, escaped := byte(0), false
+	for i := range len(line) {
+		c := line[i]
+		switch {
+		case c == '#' && quote == 0:
+			return line[:i]
+		case escaped || c != '"' && c != '\'':
+		case quote == 0:
+			quote = c
+		case quote == c:
+			quote = 0
+		}
+		escaped = quote != 0 && c == '\\' && !escaped
+	}
+	return line
 }
 
 // ── Redis and Valkey ─────────────────────────────────────────────────────────
@@ -666,9 +685,12 @@ func redisWords(line string) (words []string) {
 			line = strings.TrimSpace(line[min(end+1, len(line)):])
 			continue
 		}
-		word, rest, _ := strings.Cut(strings.ReplaceAll(line, "\t", " "), " ")
-		words = append(words, word)
-		line = strings.TrimSpace(rest)
+		end := strings.IndexAny(line, " \t")
+		if end < 0 {
+			end = len(line)
+		}
+		words = append(words, line[:end])
+		line = strings.TrimSpace(line[end:])
 	}
 	return words
 }
@@ -721,6 +743,9 @@ func mongoSettings(part map[string]any, before string, settings map[string]strin
 	for name, item := range part {
 		if name == "__exec" || name == "__rest" {
 			return false
+		}
+		if len(before)+len(name) > 200 {
+			continue // no setting has such a long name
 		}
 		if inner, ok := item.(map[string]any); ok {
 			known = mongoSettings(inner, before+name+".", settings) && known

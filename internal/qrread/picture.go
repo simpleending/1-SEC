@@ -73,13 +73,16 @@ func (r *Reader) Read(data []byte) (texts []string, complete bool) {
 			head += 3 << (data[10]&7 + 1)
 		}
 		in := &joined{head: data[:head], rest: data[head:]}
-		for frame := 0; frame < maxFrames; frame++ {
+		for frame := 0; ; frame++ {
 			if !r.allows(config, nil) {
 				return texts, false
 			}
 			picture, err := gif.Decode(in)
 			if err != nil && frame > 0 {
 				break // the usual end
+			}
+			if frame == maxFrames {
+				return texts, false // it has more pictures than are read
 			}
 			if see(picture, err); err != nil {
 				break

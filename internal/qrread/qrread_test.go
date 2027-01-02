@@ -397,6 +397,23 @@ func TestMovingPicture(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantText(t, "moving", b.Bytes(), "https://evil.example/2", "https://evil.example/3")
+	for _, c := range []struct {
+		pictures int
+		complete bool
+	}{{maxFrames, true}, {maxFrames + 1, false}} {
+		many := &gif.GIF{}
+		for range c.pictures {
+			many.Image, many.Delay = append(many.Image, frame("")), append(many.Delay, 0)
+		}
+		many.Image[c.pictures-1] = frame("https://evil.example/last")
+		b.Reset()
+		if err := gif.EncodeAll(&b, many); err != nil {
+			t.Fatal(err)
+		}
+		if got, complete := new(Reader).Read(b.Bytes()); complete != c.complete || len(got) == 1 != c.complete {
+			t.Errorf("%d pictures: %q, complete %v", c.pictures, got, complete)
+		}
+	}
 }
 
 func TestDamagedCode(t *testing.T) {

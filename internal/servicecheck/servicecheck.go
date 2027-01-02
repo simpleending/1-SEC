@@ -26,7 +26,10 @@ const (
 	maxServers = 200
 	maxBytes   = 64 << 20 // of one server
 	shownNames = 8
+	maxListed  = 10_000 // folders that are listed in one run
 )
+
+var maxNames = 10_000 // files of one folder, fewer in a test
 
 // Result is one check of one server.
 type Result struct {
@@ -175,8 +178,10 @@ func (v *server) open(name string) (string, error) {
 
 func list(names []string) string {
 	var once []string
+	seen := map[string]bool{}
 	for _, n := range names {
-		if !slices.Contains(once, n) {
+		if !seen[n] {
+			seen[n] = true
 			once = append(once, n)
 		}
 	}
@@ -202,7 +207,10 @@ func reason(err error) string {
 
 // disk reads files below one folder. Links are followed as the system in that
 // folder would do it, so a link of an image cannot lead out of it.
-type disk struct{ root *os.Root }
+type disk struct {
+	root   *os.Root
+	listed int // folders so far
+}
 
 // inside turns /etc/x into the form that os.Root wants.
 func inside(name string) string {
@@ -285,20 +293,27 @@ func (d *disk) isFolder(name string) bool {
 	return err == nil && info.IsDir()
 }
 
-// names lists a folder in the order of the alphabet.
+// names lists a folder in the order of the alphabet. When a limit leaves
+// something out, it is an error, with the names up to there.
 func (d *disk) names(folder string) ([]string, error) {
 	actual, err := d.resolve(folder)
 	if err != nil {
 		return nil, err
+	}
+	if d.listed++; d.listed > maxListed {
+		return nil, fmt.Errorf("more than %d folders were listed", maxListed)
 	}
 	f, err := d.root.Open(inside(actual))
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	names, err := f.Readdirnames(maxFiles * 10)
+	names, err := f.Readdirnames(maxNames + 1)
 	if errors.Is(err, io.EOF) {
 		err = nil
+	}
+	if len(names) > maxNames {
+		names, err = names[:maxNames], fmt.Errorf("the folder holds more than %d files, and the rest was left out", maxNames)
 	}
 	slices.Sort(names)
 	return names, err

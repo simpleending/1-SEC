@@ -60,13 +60,19 @@ type CertificateList struct {
 	Certificates []Certificate `json:"certificates"`
 }
 
-// Find lists the certificates of a domain and the names below it.
+// Find lists the certificates of a domain and the names below it. The first
+// service sends the oldest entries first, so when it has more than are read, the
+// newest are missing, and the second one is asked too.
 func (c *Certificates) Find(ctx context.Context, domain string) (*CertificateList, error) {
 	list, err := c.askSpotter(ctx, domain)
 	if err != nil {
 		var second error
 		if list, second = c.askCrtsh(ctx, domain); second != nil {
 			return nil, fmt.Errorf("no list from Cert Spotter (%w) or crt.sh (%w)", err, second)
+		}
+	} else if !list.Complete {
+		if other, err := c.askCrtsh(ctx, domain); err == nil && other.Complete {
+			list = other
 		}
 	}
 	slices.SortStableFunc(list.Certificates, func(a, b Certificate) int { return b.From.Compare(a.From) })
@@ -114,8 +120,44 @@ func (c *Certificates) askSpotter(ctx context.Context, domain string) (*Certific
 	return out, nil
 }
 
+// crtshEntry is one certificate in an answer of crt.sh.
+type crtshEntry struct {
+	ID     int64  `json:"id"`
+	Names  string `json:"name_value"`
+	Issuer string `json:"issuer_name"`
+	From   string `json:"not_before"`
+	To     string `json:"not_after"`
+}
+
+// askCrtsh asks two questions, because crt.sh looks for whole names: one for the
+// domain and one for the names below it.
 func (c *Certificates) askCrtsh(ctx context.Context, domain string) (*CertificateList, error) {
-	ask := url.Values{"q": {domain}, "output": {"json"}, "exclude": {"expired"}, "deduplicate": {"Y"}}
+	all, err := c.searchCrtsh(ctx, domain)
+	if err != nil {
+		return nil, err
+	}
+	below, second := c.searchCrtsh(ctx, "%."+domain)
+	if second != nil && ctx.Err() != nil {
+		return nil, second
+	}
+	all = append(all, below...)
+	out := &CertificateList{Domain: domain, Source: "crt.sh", Complete: second == nil && len(all) <= maxCertificates, Certificates: []Certificate{}}
+	all = all[:min(len(all), maxCertificates)]
+	names := map[int64][]string{} // a certificate can stand in both answers, each time with other names
+	for _, one := range all {
+		names[one.ID] = append(names[one.ID], strings.Split(one.Names, "\n")...)
+	}
+	for _, one := range all {
+		from, _ := time.Parse("2006-01-02T15:04:05", one.From)
+		to, _ := time.Parse("2006-01-02T15:04:05", one.To)
+		out.add(names[one.ID], one.Issuer, from, to)
+		delete(names, one.ID)
+	}
+	return out, nil
+}
+
+func (c *Certificates) searchCrtsh(ctx context.Context, name string) ([]crtshEntry, error) {
+	ask := url.Values{"q": {name}, "output": {"json"}, "exclude": {"expired"}, "deduplicate": {"Y"}}
 	var raw []byte
 	for try := 0; ; try++ {
 		var err error
@@ -132,22 +174,11 @@ func (c *Certificates) askCrtsh(ctx context.Context, domain string) (*Certificat
 		case <-time.After(c.pause):
 		}
 	}
-	var all []struct {
-		Names  string `json:"name_value"`
-		Issuer string `json:"issuer_name"`
-		From   string `json:"not_before"`
-		To     string `json:"not_after"`
-	}
+	var all []crtshEntry
 	if json.Unmarshal(raw, &all) != nil {
 		return nil, errors.New("the answer cannot be read")
 	}
-	out := &CertificateList{Domain: domain, Source: "crt.sh", Complete: len(all) <= maxCertificates, Certificates: []Certificate{}}
-	for _, one := range all[:min(len(all), maxCertificates)] {
-		from, _ := time.Parse("2006-01-02T15:04:05", one.From)
-		to, _ := time.Parse("2006-01-02T15:04:05", one.To)
-		out.add(strings.Split(one.Names, "\n"), one.Issuer, from, to)
-	}
-	return out, nil
+	return all, nil
 }
 
 var certificateName = regexp.MustCompile(`^(?:\*\.)?[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$`)

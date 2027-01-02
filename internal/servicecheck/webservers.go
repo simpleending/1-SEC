@@ -10,6 +10,11 @@ import (
 	"strings"
 )
 
+const (
+	maxParts = 100  // parts of Apache inside each other
+	maxPart  = 1000 // letters in the line that opens one
+)
+
 // Versions of TLS that browsers gave up in 2020.
 var oldTLS = []string{"SSLv2", "SSLv3", "TLSv1", "TLSv1.0", "TLSv1.1"}
 
@@ -68,6 +73,7 @@ func checkNginx(v *server) {
 				}
 			case "alias":
 				if place != "" && !strings.HasSuffix(place, "/") && strings.HasSuffix(first, "/") {
+					place, first := clip(place), clip(first)
 					above = append(above, fmt.Sprintf("%s: location %s with alias %s also gives out the folder above, through %s../", d.where(), place, first, place))
 				}
 			case "root":
@@ -112,6 +118,14 @@ func checkNginx(v *server) {
 	v.judge("nginx_alias", "An alias does not open the folder above it", "End the location with a slash when the alias ends with one."+test, above, "no alias does")
 	v.judge("nginx_line_breaks", "Visitors cannot put line breaks into headers", "Use $request_uri in place of $uri and $document_uri in these lines. With proxy_pass, leave the address out."+test, breaks, "no header or redirect uses the decoded address")
 	v.judge("nginx_folders", "No folder of the system is given out", "Name the folder of the web site."+test, wide, "no root is a folder of the system")
+}
+
+// clip shortens a name that is shown.
+func clip(name string) string {
+	if len(name) > 200 {
+		return strings.ToValidUTF8(name[:200], "") + "..."
+	}
+	return name
 }
 
 // judgeTLS is unknown when TLS is on and nobody says which versions.
@@ -241,13 +255,16 @@ func (p *nginxReader) word() (word string, quoted bool) {
 					continue
 				}
 				if c == '$' && strings.HasPrefix(p.text[p.at:], "${") {
-					if end := strings.IndexAny(p.text[p.at:], "}\n"); end >= 0 {
-						p.at += end
-						if p.text[p.at] == '}' {
-							p.at++
-						}
+					end := strings.IndexAny(p.text[p.at:], "}\n")
+					if end < 0 { // nothing closes it
+						p.at = len(p.text)
 						continue
 					}
+					p.at += end
+					if p.text[p.at] == '}' {
+						p.at++
+					}
+					continue
 				}
 				if strings.IndexByte(" \t\r\n;{", c) >= 0 {
 					break
@@ -310,16 +327,18 @@ type apacheReader struct {
 	v         *server
 	folder    string // ServerRoot
 	names     map[string]string
+	named     int          // letters that names were replaced by
 	parts     []apachePart // the open parts
 	number    int
 	old       []string
 	engine    []string
 	protocols bool
 	listing   map[string]string // a place, to the line that shows its files
-	places    []string          // those of listing, in order
+	places    []string          // all places of listing, in order
 	root      apacheAccess      // what <Directory /> says
 	status    map[string]apacheAccess
 	order     []string // places with a status page
+	pages     map[string]bool
 	trace     string
 }
 
@@ -345,7 +364,7 @@ func (s *apacheAccess) add(says, where string, number int) {
 }
 
 func checkApache(v *server) {
-	a := &apacheReader{v: v, folder: path.Dir(v.main), names: map[string]string{}, listing: map[string]string{}, status: map[string]apacheAccess{}, trace: "on"}
+	a := &apacheReader{v: v, folder: path.Dir(v.main), names: map[string]string{}, listing: map[string]string{}, status: map[string]apacheAccess{}, pages: map[string]bool{}, trace: "on"}
 	if path.Base(a.folder) == "conf" {
 		a.folder = path.Dir(a.folder)
 	}
@@ -392,26 +411,34 @@ func (a *apacheReader) file(name string, depth int) {
 		a.v.miss(name, orDepth(err))
 		return
 	}
-	number, start, whole := 0, 0, ""
+	number, start := 0, 0
+	var whole strings.Builder
 	for line := range strings.Lines(text) {
 		number++
-		if whole == "" {
+		if whole.Len() == 0 {
 			start = number
 		}
 		line = strings.TrimRight(line, "\r\n")
 		if before, ok := strings.CutSuffix(line, `\`); ok {
-			whole += before + " "
+			whole.WriteString(before + " ")
 			continue
 		}
-		line, whole = strings.TrimSpace(whole+line), ""
+		line = strings.TrimSpace(whole.String() + line)
+		whole.Reset()
 		if line == "" || line[0] == '#' {
 			continue
 		}
 		line = apacheName.ReplaceAllStringFunc(line, func(use string) string {
-			if value, ok := a.names[use[2:len(use)-1]]; ok {
-				return value
+			value, ok := a.names[use[2:len(use)-1]]
+			if !ok {
+				return use
 			}
-			return use
+			if a.named+len(value) > maxFile { // names made of names can grow without end
+				a.v.miss(name, errors.New("its names stand for too much text"))
+				return use
+			}
+			a.named += len(value)
+			return value
 		})
 		a.line(line, fmt.Sprintf("%s line %d", name, start), depth)
 	}
@@ -431,6 +458,10 @@ func (a *apacheReader) line(line, where string, depth int) {
 	if inner, ok := strings.CutPrefix(line, "<"); ok {
 		words := apacheWords(strings.TrimSuffix(strings.TrimSpace(inner), ">"))
 		if len(words) == 0 {
+			return
+		}
+		if len(a.parts) >= maxParts || len(inner) > maxPart {
+			a.v.miss(a.v.main, errors.New("its parts are too long or too deep inside each other"))
 			return
 		}
 		a.number++
@@ -472,8 +503,8 @@ func (a *apacheReader) line(line, where string, depth int) {
 		a.access(strings.ToLower(strings.Join(words, " ")), where)
 	case "sethandler":
 		if handler := strings.ToLower(first); handler == "server-status" || handler == "server-info" {
-			place := a.inside()
-			if !slices.Contains(a.order, place) {
+			if place := a.inside(); !a.pages[place] {
+				a.pages[place] = true
 				a.order = append(a.order, place)
 			}
 		}
@@ -485,6 +516,10 @@ func (a *apacheReader) line(line, where string, depth int) {
 func (a *apacheReader) options(words []string, where string) {
 	place := a.inside()
 	line := where + " shows the names of all files in " + place
+	if _, known := a.listing[place]; !known {
+		a.places = append(a.places, place)
+		a.listing[place] = ""
+	}
 	for i, word := range words {
 		name := strings.ToLower(strings.TrimLeft(word, "+-"))
 		if i == 0 && name == strings.ToLower(word) {
@@ -496,9 +531,6 @@ func (a *apacheReader) options(words []string, where string) {
 		if word[0] == '-' {
 			a.listing[place] = ""
 			continue
-		}
-		if !slices.Contains(a.places, place) {
-			a.places = append(a.places, place)
 		}
 		a.listing[place] = line
 	}

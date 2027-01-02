@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"flag"
 	"fmt"
@@ -16,7 +18,10 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf16"
+	"unicode/utf8"
 
+	"github.com/1sec-project/1sec/internal/core"
 	"github.com/1sec-project/1sec/internal/exposure"
 )
 
@@ -42,6 +47,8 @@ const (
 	maxPlanFolders = 200_000
 	maxPlanFiles   = 5000
 	maxPlanFile    = 32 << 20
+	maxNeedFiles   = 100 // requirements files that name each other
+	maxNeedFile    = 4 << 20
 )
 
 func scanInstall(args []string, out, notes io.Writer) (int, error) {
@@ -104,8 +111,17 @@ func scanInstall(args []string, out, notes io.Writer) (int, error) {
 var (
 	pipProgram    = regexp.MustCompile(`^pip[0-9.]*$`)
 	pythonProgram = regexp.MustCompile(`^(?:python[0-9.]*|py)$`)
-	sourcePackage = regexp.MustCompile(`(?i)^(?:git|hg|svn|bzr)\+|@\s*(?:git\+|https?:|file:)|\.(?:tar\.gz|tgz|tar\.bz2|tar\.xz|zip)(?:#.*)?$`)
+	sourcePackage = regexp.MustCompile(`(?i)^(?:git|hg|svn|bzr)\+|@\s*(?:git\+|hg\+|svn\+|bzr\+|https?:|file:)|\.(?:tar(?:\.[a-z0-9]+)?|tgz|tbz|txz|tlz|zip)(?:\[[^\]]*\])?\s*(?:[#?;].*)?$`)
+	webAddress    = regexp.MustCompile(`(?i)^(?:https?|file|ftp):`)
+	webWheel      = regexp.MustCompile(`(?i)^[^\s;?#]+\.whl(?:#[^\s;]*)?(?:\s*; .*)?$`)
+	// The word behind one of these is an address, but no package.
+	addressOption = regexp.MustCompile(`^(?:-[a-zA-Z]*[fi]|--(?:index|pypi|extra|find|prox)[a-z-]*)$`)
 )
+
+// comesAsSource goes by the word alone. Only a wheel needs no build code.
+func comesAsSource(w string) bool {
+	return sourcePackage.MatchString(w) || webAddress.MatchString(w) && !webWheel.MatchString(w)
+}
 
 // readInstall understands the command behind the options. Everything that it does not
 // know is refused, because the check would then look at something else.
@@ -147,12 +163,27 @@ func (p *plannedInstall) readPip() error {
 	if p.words[0] != "install" {
 		return errors.New("of pip only pip install is understood, with install as the first word")
 	}
-	for _, w := range p.words[1:] {
+	files, editable := namedFiles(p.words[1:])
+	for i, w := range slices.Concat(p.words, editable) {
 		if w == "--" {
 			return errors.New("-- is not understood here")
 		}
-		if !p.sources && (strings.HasPrefix(w, "--no-bi") || sourcePackage.MatchString(w)) {
+		if p.sources || i == 0 || i < len(p.words) && addressOption.MatchString(p.words[i-1]) {
+			continue
+		}
+		if strings.HasPrefix(w, "--no-bi") || strings.Contains(w, ":none:") || comesAsSource(w) {
 			return fmt.Errorf("%s comes as source, and pip runs code of such a package before anybody can check it. If you trust it, add --allow-source", oneLine(w))
+		}
+		if strings.HasPrefix(w, "--gr") || strings.HasPrefix(w, "--requirements-") {
+			return fmt.Errorf("%s names packages in a file that is not understood here, and some can come as source. If you trust it, add --allow-source", oneLine(w))
+		}
+	}
+	if !p.sources {
+		for _, name := range []string{"PIP_REQUIREMENT", "PIP_CONSTRAINT"} {
+			files = append(files, strings.Fields(os.Getenv(name))...)
+		}
+		if err := checkNeeds(files); err != nil {
+			return err
 		}
 	}
 	p.env = []string{"PIP_NO_INPUT=1", "PIP_DISABLE_PIP_VERSION_CHECK=1"}
@@ -160,6 +191,228 @@ func (p *plannedInstall) readPip() error {
 		p.env = append(p.env, "PIP_ONLY_BINARY=:all:", "PIP_NO_BINARY=")
 	}
 	return nil
+}
+
+// namedFiles finds the requirements files in the words behind pip install, and the
+// packages behind -e.
+func namedFiles(words []string) (files, editable []string) {
+	for i := 0; i < len(words); i++ {
+		kind, value, given := byte(0), "", false
+		if w := words[i]; strings.HasPrefix(w, "--") {
+			name, rest, cut := strings.Cut(w, "=")
+			for _, long := range []string{"--requirement", "--constraint", "--editable"} {
+				if len(name) > 3 && strings.HasPrefix(long, name) { // pip takes the start of a name too
+					kind, value, given = long[2], rest, cut
+				}
+			}
+		} else if at := strings.IndexAny(w, "rcetfiC"); at > 0 && w[0] == '-' { // such as -Ur file
+			kind, value, given = w[at], w[at+1:], at+1 < len(w)
+		}
+		if kind == 0 {
+			continue
+		}
+		if !given {
+			if i++; i == len(words) {
+				break // pip says what is missing
+			}
+			value = words[i]
+		}
+		switch kind {
+		case 'r', 'c':
+			files = append(files, value)
+		case 'e':
+			editable = append(editable, value)
+		}
+	}
+	return files, editable
+}
+
+var (
+	needComment = regexp.MustCompile(`(?:^|\s+)#.*$`)
+	onlyComment = regexp.MustCompile(`^\s*#`)
+	needName    = regexp.MustCompile(`\$\{[A-Z0-9_]+\}`)
+	needCoding  = regexp.MustCompile(`coding[:=]\s*([-\w.]+)`)
+	// A name with its version. Everything else is an address, a path or unknown.
+	plainNeed = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*\s*(?:\[[A-Za-z0-9._,\s-]*\]\s*)?(?:\(?\s*[=<>!~][A-Za-z0-9=<>!~.,*+_\s-]*\)?)?$`)
+	// pip looks for a file with such a name first.
+	archiveName = regexp.MustCompile(`(?i)\.(?:whl|tar(?:\.[a-z0-9]+)?|tgz|tbz|txz|tlz|zip)(?:\[[^\]]*\])?$`)
+)
+
+const (
+	needRuns  = "can make pip run code before anybody can check it. If you trust it, add --allow-source"
+	needIndex = "names another place for packages. Packages from there can make pip run code before anybody can check it. If you trust that place, write it behind pip install and not into the file, or add --allow-source"
+)
+
+// checkNeeds reads requirements files as pip does, and refuses what can run code
+// while pip only works out what it would install.
+func checkNeeds(files []string) error {
+	seen := map[string]bool{}
+	for len(files) > 0 {
+		file := files[0]
+		files = files[1:]
+		if seen[file] {
+			continue
+		}
+		if seen[file] = true; len(seen) > maxNeedFiles {
+			return fmt.Errorf("more than %d requirements files name each other", maxNeedFiles)
+		}
+		text, err := readNeeds(file)
+		if err != nil {
+			return fmt.Errorf("%s was not checked for packages that run code: %w. If you trust it, add --allow-source", oneLine(file), err)
+		}
+		dir, _ := filepath.Split(file)
+		for _, line := range needLines(text) {
+			inner, why := readNeed(needName.ReplaceAllStringFunc(line.text, func(name string) string {
+				if value := os.Getenv(name[2 : len(name)-1]); value != "" {
+					return value
+				}
+				return name
+			}))
+			if why != "" {
+				return fmt.Errorf("%s line %d: %s %s", oneLine(file), line.number, oneLine(core.PlainText(line.text, 200)), why)
+			}
+			for _, name := range inner { // relative to the file that names it
+				if !filepath.IsAbs(name) && !webAddress.MatchString(name) {
+					name = dir + name
+				}
+				files = append(files, name)
+			}
+		}
+	}
+	return nil
+}
+
+func readNeeds(file string) (string, error) {
+	if webAddress.MatchString(file) {
+		return "", errors.New("it is a web address")
+	}
+	// Look before opening: a named pipe would wait, and can be read only once.
+	info, err := os.Stat(file)
+	if err != nil || !info.Mode().IsRegular() {
+		return "", errors.New("there is no such file")
+	}
+	if info.Size() > maxNeedFile {
+		return "", errors.New("it is too large")
+	}
+	raw, err := readSmall(file)
+	if err != nil {
+		return "", errors.New("it cannot be read")
+	}
+	if rest, ok := bytes.CutPrefix(raw, []byte{0xff, 0xfe}); ok { // as PowerShell writes it
+		units := make([]uint16, len(rest)/2)
+		for i := range units {
+			units[i] = binary.LittleEndian.Uint16(rest[2*i:])
+		}
+		raw = []byte(string(utf16.Decode(units)))
+	}
+	raw = bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf"))
+	strange := !utf8.Valid(raw) || bytes.IndexByte(raw, 0) >= 0
+	for _, line := range bytes.SplitN(raw, []byte("\n"), 3)[:min(2, bytes.Count(raw, []byte("\n"))+1)] {
+		if m := needCoding.FindSubmatch(line); m != nil && line[0] == '#' {
+			strange = strange || !slices.Contains([]string{"utf-8", "utf8", "ascii"}, strings.ToLower(string(m[1])))
+		}
+	}
+	if strange { // pip would read other letters than this program
+		return "", errors.New("it is not written in UTF-8")
+	}
+	return string(raw), nil
+}
+
+type needLine struct {
+	text   string
+	number int
+}
+
+// needLines puts lines together that end in \ and takes the comments away.
+func needLines(text string) (lines []needLine) {
+	text = strings.Map(func(r rune) rune { // Python ends a line at all of these
+		if strings.ContainsRune("\r\v\f\x1c\x1d\x1e\u0085\u2028\u2029", r) {
+			return '\n'
+		}
+		return r
+	}, strings.ReplaceAll(text, "\r\n", "\n"))
+	var whole []string
+	start := 0
+	end := func() {
+		if line := strings.TrimSpace(needComment.ReplaceAllString(strings.Join(whole, ""), "")); line != "" {
+			lines = append(lines, needLine{line, start})
+		}
+		whole = nil
+	}
+	number := 0
+	for line := range strings.SplitSeq(text, "\n") {
+		if number++; len(whole) == 0 {
+			start = number
+		}
+		comment := onlyComment.MatchString(line)
+		if strings.HasSuffix(line, `\`) && !comment {
+			whole = append(whole, strings.Trim(line, `\`))
+			continue
+		}
+		if comment {
+			line = " " + line
+		}
+		whole = append(whole, line)
+		end()
+	}
+	if len(whole) > 0 {
+		end()
+	}
+	return lines
+}
+
+// readNeed reads one line: a package with its hashes, or options. It returns the
+// files that the line names, and why the line is refused.
+func readNeed(line string) (files []string, why string) {
+	words := strings.Split(line, " ")
+	at := slices.IndexFunc(words, func(w string) bool { return strings.HasPrefix(w, "-") })
+	if at < 0 {
+		at = len(words)
+	}
+	name, _, _ := strings.Cut(strings.Join(words[:at], " "), ";")
+	if name = strings.TrimSpace(name); at > 0 && (!plainNeed.MatchString(name) || archiveName.MatchString(name)) {
+		return nil, needRuns
+	}
+	options := strings.Join(words[at:], " ")
+	if strings.ContainsAny(options, "\"'\\") { // pip would take these signs away
+		return nil, needRuns
+	}
+	words = strings.FieldsFunc(options, func(r rune) bool { return r == ' ' || r == '\t' })
+	for i := 0; i < len(words); i++ {
+		name, value, given := strings.Cut(words[i], "=")
+		if !strings.HasPrefix(name, "--") { // such as -rfile
+			short := min(2, len(words[i]))
+			name, value, given = words[i][:short], words[i][short:], len(words[i]) > short
+		}
+		if slices.Contains([]string{"--pre", "--prefer-binary", "--require-hashes", "--no-index"}, name) && !given {
+			continue
+		}
+		if !given {
+			if i++; i == len(words) {
+				return nil, needRuns
+			}
+			value = words[i]
+		}
+		switch name {
+		case "--hash", "--trusted-host", "--use-feature":
+		case "--only-binary":
+			if strings.Contains(value, ":none:") {
+				return nil, needRuns
+			}
+		case "-r", "--requirement", "-c", "--constraint":
+			if value == "" || os.IsPathSeparator(value[0]) && !filepath.IsAbs(value) {
+				return nil, needRuns
+			}
+			files = append(files, value)
+		case "-i", "--index-url", "--pypi-url", "--extra-index-url", "-f", "--find-links":
+			if strings.TrimRight(value, "/") != "https://pypi.org/simple" {
+				return nil, needIndex
+			}
+		default:
+			return nil, needRuns
+		}
+	}
+	return files, ""
 }
 
 func (p *plannedInstall) readNPM() error {

@@ -134,7 +134,8 @@ Limits:
 
 - It knows hostile packages that somebody has already reported. `--min-age-days` helps against new ones, and then npm or PyPI is asked for the age.
 - Only `npm install`, `npm add`, `npm ci` and `pip install` (also as `python -m pip install`, pip 22.2 or newer) are understood. For others, such as Yarn, pnpm, Poetry and uv, write the lock file without installing and use `1sec scan project`.
-- pip has to run code of packages that only come as source, before it knows what they need. So they are refused. `--allow-source` allows them, and then that code runs before the check. Your own folder (`pip install .`) is built for the check. What pip fetches to build it is not checked, and a requirements file that itself says `--no-binary` can also make pip run such code.
+- pip has to run code of packages that only come as source, before it knows what they need. So they are refused. `--allow-source` allows them, and then that code runs before the check. Your own folder (`pip install .`) is built for the check. What pip fetches to build it is not checked.
+- The files behind `-r` and `-c`, and the files that they name, are read before pip starts. A line that can make pip run code is refused too: an address, a path or an archive, `-e`, `--no-binary`, and `--extra-index-url` or `--find-links` with a place other than PyPI. Write such a place behind `pip install` yourself when you trust it. A file that cannot be read, or that is a web address, is refused as well. `--allow-source` allows all of this. The settings files of pip (`pip.conf`) are yours and are not read.
 - npm can run code of a package that comes straight from Git while it looks at it.
 - With a `node_modules` folder but without a lock file, npm can keep other versions than the check saw. Keep a lock file.
 - It is no barrier: whoever calls npm or pip without it is not stopped.

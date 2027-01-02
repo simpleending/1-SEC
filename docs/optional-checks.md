@@ -1074,10 +1074,10 @@ Issuers write every certificate that browsers accept into public logs. Somebody 
 
 Let a daily job run the second form. The first time it writes the file and shows the whole list, so read that yourself. After that, it names each name that had no certificate before, and each issuer that a name never had.
 
-- **Off unless you run it**, because it tells others which domain you look at. It asks Cert Spotter, and crt.sh if that gives no answer. No account is needed. Cert Spotter allows about ten questions an hour.
+- **Off unless you run it**, because it tells others which domain you look at. It asks Cert Spotter, and crt.sh if that gives no answer or not the whole list. No account is needed. Cert Spotter allows about ten questions an hour.
 - **Renewals** by the issuer that a name already has are not shown, since there is one every few weeks. So somebody who gets a certificate for a known name from your usual issuer is not seen. A CAA record in your DNS with your issuer and your account there stops that.
-- **Exit code:** 1 when something is new, and also when neither service answered. Then the file stays as it is.
-- Both services are free and can be busy or lack an entry. A list without a surprise is not a proof. The two do not know quite the same certificates, so the first look at the other service can name some that are not new. The output says when that is so. At most 8 pages of Cert Spotter are read, and the output says when there were more.
+- **Exit code:** 1 when something is new, and also when neither service answered. Then the file stays as it is. With `--remember`, it is also 1 when neither service gave the whole list, because a new certificate can stand in the rest.
+- Both services are free and can be busy or lack an entry. A list without a surprise is not a proof. The two do not know quite the same certificates, so the first look at the other service can name some that are not new. The output says when that is so. At most 8 pages of Cert Spotter are read, the oldest certificates first. A large domain has more, and then the list of crt.sh counts. The output says when the list is not complete.
 - Certificates of a company's own issuer do not stand in these logs.
 
 ### Ask how old a domain is
@@ -1103,7 +1103,7 @@ This works for mail that the engine or `1sec check mail` reads from files. Other
 - **Office macros**, and documents that load a template from another computer.
 - **Web pages** that put a file together in the browser, hide their code, ask for a password or only lead elsewhere, and **SVG drawings** with code. Some honest reports and encrypted-mail services work the same way, so look before you delete.
 - **QR codes** in attached and inline PNG, JPEG and GIF pictures. The address in a code is checked like a link in the text, and an alert about a look-alike site says that it came from a code. A code alone is no finding.
-- **Limits of the QR reader:** it reads clean codes that a program made, in any size, turned or mirrored, in any two colours that differ. It reads no photographed or artistic codes, no pictures above about 4 million points (a phone photo has more), no codes made of text signs, and no codes in PDF or Office files. A moving GIF is read up to its tenth picture. `1sec check mail` shows pictures that were not read, and the status of the module counts them.
+- **Limits of the QR reader:** it reads clean codes that a program made, in any size, turned or mirrored, in any two colours that differ. It reads no photographed or artistic codes, no pictures above about 4 million points (a phone photo has more), no codes made of text signs, and no codes in PDF or Office files. A moving GIF is read up to its tenth picture, and one with more counts as not read completely. `1sec check mail` shows pictures that were not read, and the status of the module counts them.
 - **Not seen:** the contents of RAR, 7z and locked files, old Excel 4 macros, and exploits in PDF or Office files. Such an archive is counted as not read, and `1sec check mail` says so. At most 32 MB are unpacked and 4 MB of web pages and drawings searched for each message. What is beyond that is counted as not read too. A file without a finding is not proven safe.
 
 A forwarded message can fail the check although it is honest. So can a service that sends for you and is not set up yet. That is why a failed check alone is not a proof, and the alert says so. The list of endings that several owners share, such as `co.uk`, is short. Under a rare one, a name below it can be taken for the whole name.

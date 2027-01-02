@@ -212,11 +212,13 @@ func (d *Directory) add(e *Entry) bool {
 			d.full("accounts", maxAccounts)
 			return false
 		}
+		// First, because it can set e.Partial.
+		groups := parents(e)
 		a := &account{name: name, sid: sid, flags: uint64(flags), flagsKnown: flagsKnown, // #nosec G115 -- a set of bits
 			computer:   class["computer"] || flags&(flagWorkstation|flagDomainServer|flagTrust) != 0,
 			managed:    class["msds-groupmanagedserviceaccount"] || class["msds-managedserviceaccount"] || class["msds-delegatedmanagedserviceaccount"],
 			hasService: len(e.Attrs["serviceprincipalname"]) > 0, passwordSet: fileTime(e, "pwdlastset"), lastUsed: fileTime(e, "lastlogontimestamp"),
-			groups: parents(e), partly: e.Partial}
+			groups: groups, partly: e.Partial}
 		a.created, _ = time.Parse("20060102150405Z0700", strings.Replace(e.text("whencreated"), ".0Z", "Z", 1))
 		a.primaryGroup, _ = strconv.ParseUint(e.text("primarygroupid"), 10, 32)
 		d.accounts = append(d.accounts, a)

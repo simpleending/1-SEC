@@ -16,7 +16,8 @@ import (
 const (
 	oldPage  = `[{"id":"1","dns_names":["WWW.company.example","other.example","company.example"],"issuer":{"name":"C=US, O=Let's Encrypt, CN=R3"},"not_before":"2026-11-01T00:00:00Z","not_after":"2027-02-01T00:00:00Z"}]`
 	newPage  = `[{"id":"2","dns_names":["*.company.example","company.example.evil.example","x y.company.example"],"issuer":{"name":"C=US, O=\"DigiCert, Inc.\", CN=G2"},"not_before":"2026-12-01T00:00:00Z","not_after":"2027-03-01T00:00:00Z"}]`
-	crtshOne = `[{"issuer_name":"C=GB, O=Sectigo\\, Limited, CN=A","name_value":"shop.company.example\nme@company.example","not_before":"2026-12-05T01:02:03","not_after":"2027-03-05T01:02:03"}]`
+	crtshOne = `[{"id":7,"issuer_name":"C=GB, O=Sectigo\\, Limited, CN=A","name_value":"shop.company.example\nme@company.example","not_before":"2026-12-05T01:02:03","not_after":"2027-03-05T01:02:03"}]`
+	crtshTop = `[{"id":7,"issuer_name":"C=GB, O=Sectigo\\, Limited, CN=A","name_value":"company.example","not_before":"2026-12-05T01:02:03","not_after":"2027-03-05T01:02:03"}]`
 )
 
 func certificateLogs(t *testing.T, spotter, crtsh func(w http.ResponseWriter, r *http.Request, n int)) (*Certificates, func() (int, int)) {
@@ -76,18 +77,24 @@ func TestCertificatesOfADomain(t *testing.T) {
 	}
 
 	// The second service answers when the first one does not, and at the third try.
-	c, _ = certificateLogs(t, busy, func(w http.ResponseWriter, _ *http.Request, n int) {
+	// It gets one question for the domain and one for the names below it.
+	c, _ = certificateLogs(t, busy, func(w http.ResponseWriter, r *http.Request, n int) {
 		if n < 3 {
 			w.WriteHeader(http.StatusBadGateway)
 			return
 		}
-		fmt.Fprint(w, crtshOne)
+		switch r.URL.Query().Get("q") {
+		case "company.example":
+			fmt.Fprint(w, crtshTop)
+		case "%.company.example":
+			fmt.Fprint(w, crtshOne)
+		}
 	})
 	list, err = c.Find(context.Background(), "company.example")
-	if err != nil || list.Source != "crt.sh" || len(list.Certificates) != 1 {
+	if err != nil || !list.Complete || list.Source != "crt.sh" || len(list.Certificates) != 1 {
 		t.Fatalf("%+v %v", list, err)
 	}
-	if got := list.Certificates[0]; got.Issuer != "Sectigo, Limited" || strings.Join(got.Names, " ") != "shop.company.example" || got.From.Format(time.DateOnly) != "2026-12-05" {
+	if got := list.Certificates[0]; got.Issuer != "Sectigo, Limited" || strings.Join(got.Names, " ") != "company.example shop.company.example" || got.From.Format(time.DateOnly) != "2026-12-05" {
 		t.Errorf("%+v", got)
 	}
 
@@ -105,8 +112,27 @@ func TestCertificatesOfADomain(t *testing.T) {
 	if list, err = c.Find(context.Background(), "company.example"); err != nil || list.Complete {
 		t.Errorf("%+v %v", list, err)
 	}
-	if a, _ := asked(); a != certificatePages {
-		t.Error(a)
+	if a, b := asked(); a != certificatePages || b != 3 {
+		t.Error(a, b)
+	}
+
+	// Then the newest entries are missing, so the whole list of the other one counts.
+	c, _ = certificateLogs(t, func(w http.ResponseWriter, _ *http.Request, _ int) { fmt.Fprint(w, oldPage) },
+		func(w http.ResponseWriter, _ *http.Request, _ int) { fmt.Fprint(w, crtshOne) })
+	if list, err = c.Find(context.Background(), "company.example"); err != nil || !list.Complete || list.Source != "crt.sh" {
+		t.Errorf("%+v %v", list, err)
+	}
+
+	// Without the names below the domain, the list is not complete.
+	c, _ = certificateLogs(t, busy, func(w http.ResponseWriter, r *http.Request, _ int) {
+		if r.URL.Query().Get("q") != "company.example" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		fmt.Fprint(w, crtshTop)
+	})
+	if list, err = c.Find(context.Background(), "company.example"); err != nil || list.Complete || len(list.Certificates) != 1 {
+		t.Errorf("%+v %v", list, err)
 	}
 }
 

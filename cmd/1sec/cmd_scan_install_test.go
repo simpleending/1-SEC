@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -113,6 +114,7 @@ esac
 `)
 	data, log := t.TempDir(), filepath.Join(t.TempDir(), "log")
 	t.Setenv("LOG", log)
+	t.Chdir(scanFiles(t, map[string]string{"x.txt": "agent-framework\n", "bad.txt": "x @ https://example.test/x.tar.gz\n"}))
 	run := func(args ...string) (int, string, string) {
 		_ = os.Remove(log)
 		var notes bytes.Buffer
@@ -132,13 +134,92 @@ esac
 	if code, ran, text := run("pip3", "install", "good"); code != scanUnchecked || ran != "" {
 		t.Error("without data:", code, ran, text)
 	}
-	for _, word := range []string{"git+https://example.test/x", "x @ https://example.test/x.whl", "./x.tar.gz", "https://example.test/x.zip#sha256=1", "--no-binary=x", "--"} {
+	for _, word := range []string{"git+https://example.test/x", "x @ https://example.test/x.whl", "./x.tar.gz", "https://example.test/x.zip#sha256=1", "--no-binary=x", "--", "-rbad.txt"} {
 		if code, ran, text := run("--allow-unchecked", "pip3", "install", word); code != 1 || ran != "" {
 			t.Error(word, code, ran, text)
 		}
 	}
 	if code, _, _ := run("pip3", "--proxy", "x", "install", "good"); code != 1 {
 		t.Error("words before install were accepted")
+	}
+}
+
+func TestRequirementsThatRunCode(t *testing.T) {
+	t.Setenv("NEED_TEST_NAME", "git+https://example.test/x")
+	check := func(text string) error {
+		t.Helper()
+		dir := scanFiles(t, map[string]string{"app/a.txt": text, "good.txt": "# nothing\nflask\n", "bad.txt": "flask\n\ngit+https://example.test/x\n", "app/b.txt": "-r a.txt\n", "app/bad.txt": "flask\n"})
+		return checkNeeds([]string{filepath.Join(dir, "app", "a.txt")})
+	}
+	for _, text := range []string{
+		"", "flask", "Flask==3.0 # words\n  # more\n", "\ufeffflask[async,x] >=2,<4 ; python_version < '4'\r\n", "a~=1.0\nb!=1\nc (>=1)\nd==1!2.0+cu118\ne==1.*\n",
+		"a==1 \\\n    --hash=sha256:ab \\\n    --hash sha256:cd\n", "--pre\n--require-hashes\n--only-binary=:all:\n-i https://pypi.org/simple\n", "-r ../good.txt\n-cbad.txt\n", "--constraint=../good.txt\n",
+		"-r b.txt\n", // the two name each other
+		"# -*- coding: utf-8 -*-\nflask\n", "a # git+https://example.test/x\n", "a-zip\ntarfile.x\n",
+	} {
+		if err := check(text); err != nil {
+			t.Errorf("%q: %v", text, err)
+		}
+	}
+	for _, text := range []string{
+		"x @ https://example.test/x.tar.gz", "x@git+https://example.test/x", "git+https://example.test/x", "https://example.test/x", "https://example.test/x.whl", "file:x.zip",
+		"./x", "./x.tar.gz", "x.tar.gz", "x.zip ; python_version > '3'", "x.tbz[a]", "x.whl", "..", "sub/x", "C:\\x",
+		"-e .", "-e git+https://example.test/x", "--editable=x", "--edit x", "--no-binary x", "--no-binary=:all:", "--only-binary :none:", "a --no-binary=a", "a --hash=sha256:ab --no-binary a",
+		"-r ../bad.txt", "-r../bad.txt", "--requirement=../bad.txt", "--pre -c ../bad.txt", "-r=x.txt", "-r gone.txt", "-r https://example.test/r.txt", "-r .", "-r \"../good.txt\"", "-r",
+		"--extra-index-url https://example.test/simple", "-f ./wheels", "--global-option=x", "--unknown",
+		"a \\\n@ https://example.test/x", "# words \\\ngit+https://example.test/x", "# words\x0cgit+https://example.test/x", "# words\u2028git+https://example.test/x", "a\rgit+https://example.test/x",
+		"${NEED_TEST_NAME}", "${NEED_TEST_GONE}", "# coding: utf-7\na", "\n#coding=utf-16\na", "\xff", "a\x00",
+	} {
+		if err := check(text); err == nil || !strings.Contains(err.Error(), "--allow-source") {
+			t.Errorf("%q: %v", text, err)
+		}
+	}
+	if err := check("a\n\n-r ../bad.txt"); err == nil || !strings.Contains(err.Error(), "bad.txt line 3: git+https://example.test/x can make pip run code") {
+		t.Error(err)
+	}
+	if err := check("\xff\xfea\x00\n\x00.\x00/\x00b\x00"); err == nil || !strings.Contains(err.Error(), "line 2: ./b") {
+		t.Errorf("a file from PowerShell: %v", err)
+	}
+	many := map[string]string{}
+	for i := range maxNeedFiles + 1 {
+		many[fmt.Sprintf("%d.txt", i)] = fmt.Sprintf("-r %d.txt\n", i+1)
+	}
+	if err := checkNeeds([]string{filepath.Join(scanFiles(t, many), "0.txt")}); err == nil || !strings.Contains(err.Error(), "more than 100") {
+		t.Error(err)
+	}
+}
+
+// The words behind pip install, without pip.
+func TestWordsOfPip(t *testing.T) {
+	t.Setenv("PIP_REQUIREMENT", "")
+	t.Setenv("PIP_CONSTRAINT", "")
+	t.Chdir(scanFiles(t, map[string]string{"good.txt": "flask\n", "bad.txt": "./x\n"}))
+	try := func(sources bool, words ...string) error {
+		return (&plannedInstall{name: "pip", sources: sources, words: append([]string{"install"}, words...)}).readPip()
+	}
+	for _, words := range [][]string{
+		{"flask"}, {"."}, {"-e", "."}, {"-r", "good.txt"}, {"-Ur", "good.txt"}, {"-U", "flask", "-t", "bad.txt"}, {"--index-url", "https://example.test/simple", "flask"}, {"-i", "https://example.test/simple", "flask"},
+		{"https://example.test/x.whl"}, {"https://example.test/x.whl#sha256=1"}, {"--requirement=good.txt", "--constraint", "good.txt"}, {"--only-binary=:all:", "flask"},
+	} {
+		if err := try(false, words...); err != nil {
+			t.Errorf("%q: %v", words, err)
+		}
+	}
+	for _, words := range [][]string{
+		{"-r", "bad.txt"}, {"-rbad.txt"}, {"-Uqr", "bad.txt"}, {"--requirement", "bad.txt"}, {"--requirem=bad.txt"}, {"--constraint=bad.txt"}, {"-c", "bad.txt", "flask"}, {"-r", "gone.txt"}, {"-r", "https://example.test/r.txt"},
+		{"-egit+https://example.test/x"}, {"--editable=git+https://example.test/x"}, {"https://example.test/x"}, {"-U", "https://example.test/x"}, {"https://example.test/x.tar.gz?a=1"}, {"https://example.test/x.whl;a"}, {"./x.tar.gz[a]"},
+		{"--only-binary", ":none:", "flask"}, {"--group", "dev"},
+	} {
+		if err := try(false, words...); err == nil || !strings.Contains(err.Error(), "--allow-source") {
+			t.Errorf("%q: %v", words, err)
+		}
+		if err := try(true, words...); err != nil {
+			t.Errorf("%q with --allow-source: %v", words, err)
+		}
+	}
+	t.Setenv("PIP_CONSTRAINT", "good.txt bad.txt")
+	if err := try(false, "flask"); err == nil || !strings.Contains(err.Error(), "bad.txt line 1") {
+		t.Error(err)
 	}
 }
 

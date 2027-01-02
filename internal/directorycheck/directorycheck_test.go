@@ -218,6 +218,16 @@ func TestMissingFactsAreUnknown(t *testing.T) {
 	}
 }
 
+func TestAccountInTooManyGroups(t *testing.T) {
+	e := user("anna", 1102, 512)
+	for i := range maxParents + 1 {
+		e.add("memberOf", []byte("CN=g"+strconv.Itoa(i)))
+	}
+	if a := build(e).accounts[0]; !a.partly || len(a.groups) != maxParents {
+		t.Errorf("partly %v, %d groups", a.partly, len(a.groups))
+	}
+}
+
 func TestDamagedAccessListNeverPanics(t *testing.T) {
 	good := descriptor(ace(5, 0, 0x100, copyRight[:], inDomain(1102)), ace(0, 0, 0x100, nil, inDomain(1103)))
 	for i := range good {
@@ -285,6 +295,14 @@ func TestReadsExports(t *testing.T) {
 				t.Errorf("%s: %s is %s: %s", name, id, r.Status, r.Detail)
 			}
 		}
+	}
+	// Without pages, Active Directory sends 1,000 entries and then this.
+	limited, err := readLDIF(strings.NewReader(strings.Replace(text, "result: 0 Success", "result: 4 Size limit exceeded", 1)), "x")
+	if err != nil || len(limited.Notes) != 1 || !strings.Contains(limited.Notes[0], "4 Size limit exceeded") {
+		t.Fatalf("%v %+v", err, limited)
+	}
+	if r := statusOf(t, limited.Run(now), "machine_account_quota"); r.Status != hostcheck.Unknown {
+		t.Errorf("a file that was cut off passes: %+v", r)
 	}
 	secret := filepath.Join(t.TempDir(), "secret")
 	if err := os.WriteFile(secret, []byte("from another file"), 0o600); err != nil {

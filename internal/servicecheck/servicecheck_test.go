@@ -2,8 +2,10 @@ package servicecheck
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -128,6 +130,7 @@ func TestPostgresWords(t *testing.T) {
 		}
 	}
 	for line, want := range map[string]string{
+		"a , b, c ,d e": "a,b,c,d|e", `a "b" ,c #`: "a|b,c",
 		`host all "a b" 1.2.3.4/32 trust # x`: "host|all|a b|1.2.3.4/32|trust", "local a,b c ,d peer": "local|a,b|c,d|peer", "  # no": "", `local "a#b" c peer`: "local|a#b|c|peer",
 	} {
 		if got := strings.Join(hbaFields(line), "|"); got != want {
@@ -179,6 +182,15 @@ func TestMySQL(t *testing.T) {
 		t.Error("client programs:", got)
 	}
 
+	// MySQL takes comments away before it looks for the =.
+	got = look(t, system(t, map[string]string{"etc/my.cnf": "[mysqld] # server\nskip-grant-tables # reset password\nlocal_infile=1#x\nskip-networking\t# y\n", "usr/sbin/mysqld": "", "var/lib/mysql/ibdata1": ""}))
+	expect(t, "comments", got, map[string]string{"mysql_sign_in": "fail: skip_grant_tables", "mysql_files": "fail: local_infile", "mysql_tls": "pass: this computer only"})
+	for line, want := range map[string]string{`a="b#c" # d`: `a="b#c" `, `a='b"#c'#d`: `a='b"#c'`, `a="b\"#c"#d`: `a="b\"#c"`, "a": "a", "#": ""} {
+		if got := withoutComment(line); got != want {
+			t.Errorf("%q gives %q, want %q", line, got, want)
+		}
+	}
+
 	got = look(t, system(t, map[string]string{"etc/my.cnf": "[mysqld]\n!include /etc/gone.cnf\n"}))
 	expect(t, "missing file", got, map[string]string{"mysql_sign_in": "unknown: gone.cnf", "mysql_tls": "unknown"})
 }
@@ -211,6 +223,12 @@ func TestRedis(t *testing.T) {
 	}
 	if got := look(t, system(t, map[string]string{"etc/redis/redis-sentinel.conf": "sentinel monitor a 127.0.0.1 6379 2\n"})); len(got) != 0 {
 		t.Error(got)
+	}
+}
+
+func TestRedisWords(t *testing.T) {
+	if got := strings.Join(redisWords(" a\tb \t c\t\"d\te\" 'f' g\r\n"), "|"); got != "a|b|c|d\te|f|g" {
+		t.Errorf("%q", got)
 	}
 }
 
@@ -405,6 +423,34 @@ func TestLimits(t *testing.T) {
 	if _, _, err := Run(ctx, system(t, map[string]string{"etc/nginx/nginx.conf": "http { }\n"})); err == nil {
 		t.Error("a stopped run is no error")
 	}
+	// A prepared file must not grow in memory. The names would stand for 2^40 letters.
+	define := "Define A0 0123456789\n"
+	for i := range 40 {
+		define += fmt.Sprintf("Define A%d ${A%d}${A%d}\n", i+1, i, i)
+	}
+	for name, text := range map[string]string{"names of names": define, "deep parts": strings.Repeat("<Directory /a>\n", maxParts+1), "long part": "<Directory /" + strings.Repeat("a", maxPart) + ">\n"} {
+		got = look(t, system(t, map[string]string{"etc/httpd/conf/httpd.conf": text}))
+		expect(t, name, got, map[string]string{"apache_listing": "unknown: too "})
+	}
+	// Each line must not copy all lines before it. With that, this needs some GB.
+	long := system(t, map[string]string{"etc/httpd/conf/httpd.conf": strings.Repeat("a \\\n", 50_000), "etc/postgresql/1/a/postgresql.conf": "", "etc/postgresql/1/a/pg_hba.conf": strings.Repeat("a \\\n", 50_000) + "\n" + strings.Repeat("a ,", 50_000)})
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	look(t, long)
+	runtime.ReadMemStats(&after)
+	if used := (after.TotalAlloc - before.TotalAlloc) >> 20; used > 200 {
+		t.Errorf("small files took %d MiB", used)
+	}
+	// A folder with too many files is no full answer.
+	defer func(n int) { maxNames = n }(maxNames)
+	maxNames = 3
+	sites := map[string]string{"etc/nginx/nginx.conf": "http { include sites/*; }\n"}
+	for i := range 4 {
+		sites[fmt.Sprintf("etc/nginx/sites/%d", i)] = "server { }\n"
+	}
+	expect(t, "many files", look(t, system(t, sites)), map[string]string{"nginx_listing": "unknown: more than 3 files"})
+	maxNames = 4
+	expect(t, "few files", look(t, system(t, sites)), map[string]string{"nginx_listing": "pass"})
 	// Random cuts must never end the program.
 	text := "http { server { listen 443 ssl; a 'b\\'c' \"d\" ${e}; x_by_lua_block { { } } } }\n"
 	for cut := range len(text) {

@@ -56,6 +56,7 @@ paths:
   /keyed: {get: {security: [{page: []}], responses: {'200': {description: a}}}}
   /cert: {get: {security: [{both: []}], responses: {'200': {description: a}}}}
   /session/logout: {get: {responses: {'200': {description: a}}}}
+  /deleteUser: {get: {responses: {'200': {description: a}}}}
   /jobs: {get: {operationId: startJobs, responses: {'200': {description: a}}}}
   /steered: {get: {parameters: [{name: X-HTTP-Method-Override, in: header, required: true, example: DELETE}], responses: {'200': {description: a}}}}
 `
@@ -209,6 +210,7 @@ func TestLiveAPI(t *testing.T) {
 		{"/cert", AskNoSignIn, LiveFine, ""},
 		{"/cert", AskWrongToken, LiveNotTested, "kind of sign-in"},
 		{"/session/logout", AskNoSignIn, LiveNotTested, "change"},
+		{"/deleteUser", AskNoSignIn, LiveNotTested, "change"},
 		{"/jobs", AskNoSignIn, LiveNotTested, "change"},
 		{"/steered", AskNoSignIn, LiveNotTested, "steers"},
 	} {
@@ -241,7 +243,7 @@ func TestLiveAPI(t *testing.T) {
 		}
 	}
 	all := strings.Join(shop.requests(), "\n")
-	for _, text := range []string{"POST", "DELETE", "logout", "/jobs", "/steered", "/v9", "{"} {
+	for _, text := range []string{"POST", "DELETE", "logout", "deleteUser", "/jobs", "/steered", "/v9", "{"} {
 		if strings.Contains(all, text) {
 			t.Errorf("%q was asked:\n%s", text, all)
 		}
@@ -258,6 +260,22 @@ func TestLiveAPI(t *testing.T) {
 	}
 	if open, protected := report.Open(); open == 0 || !protected {
 		t.Error(open, protected)
+	}
+}
+
+func TestNamesThatChangeSomething(t *testing.T) {
+	for _, path := range []string{"/user/delete", "/deleteUser", "/resetDatabase", "/v1/sendMail", "/user/logoutAll", "/logOut", "/userDelete/{id}", "/createOrder", "/users/add", "/jobs/{id}:cancel", "/delete{id}", "/sign-out"} {
+		if !mayChange(path, "") {
+			t.Errorf("%s would be asked", path)
+		}
+	}
+	for _, path := range []string{"/orders/{resetToken}", "/files/{data_set_id}", "/settings", "/address", "/payments", "/runners", "/deletedUsers", "/news/updates"} {
+		if mayChange(path, "getIt") {
+			t.Errorf("%s would not be asked", path)
+		}
+	}
+	if !mayChange("/a", "declineOffer") || !mayChange("/a", "log_off") || mayChange("/a", "listUpdates") {
+		t.Error("the operationId is read wrongly")
 	}
 }
 

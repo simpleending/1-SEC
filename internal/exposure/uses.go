@@ -259,6 +259,7 @@ var (
 func (s *sources) textFile(language, file string, data []byte) {
 	find := map[string]*regexp.Regexp{"npm": scriptImport, "pypi": pythonImport, "crates.io": rustImport}[language]
 	line, counted := 1, 0
+	looked, comment := 0, false // comment: the line around looked begins as one
 	seen := map[string]bool{}
 	for _, at := range find.FindAllSubmatchIndex(data, -1) {
 		start := 2
@@ -268,7 +269,12 @@ func (s *sources) textFile(language, file string, data []byte) {
 		text := string(data[at[start]:at[start+1]])
 		line += bytes.Count(data[counted:at[start]], []byte{'\n'})
 		counted = at[start]
-		if beforeIsComment(data[:at[0]], language) || language == "crates.io" && insideRustPath(data[:at[start]]) {
+		// The start of a line is looked at once. A packed file has thousands of imports in one line.
+		if begin := looked + bytes.LastIndexByte(data[looked:at[0]], '\n') + 1; begin > looked || looked == 0 {
+			comment = beginsAsComment(data[begin:at[0]], language)
+		}
+		looked = at[0]
+		if comment || language == "crates.io" && insideRustPath(data[:at[start]]) {
 			continue
 		}
 		for _, name := range s.importedNames(language, text) {
@@ -280,10 +286,10 @@ func (s *sources) textFile(language, file string, data []byte) {
 	}
 }
 
-// beforeIsComment tells whether the line begins as a comment. Comments of
-// several lines are not followed; an import in one of them counts as seen.
-func beforeIsComment(before []byte, language string) bool {
-	start := bytes.TrimSpace(before[bytes.LastIndexByte(before, '\n')+1:])
+// beginsAsComment gets the start of a line. Comments of several lines are not
+// followed; an import in one of them counts as seen.
+func beginsAsComment(start []byte, language string) bool {
+	start = bytes.TrimSpace(start)
 	return language != "pypi" && (bytes.HasPrefix(start, []byte("//")) || bytes.HasPrefix(start, []byte("*")) || bytes.HasPrefix(start, []byte("/*")))
 }
 

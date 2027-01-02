@@ -64,11 +64,20 @@ func checkCertificates(name, remember string, asJSON bool) {
 			errorf("--remember: %v", err)
 		}
 	}
-	if len(answer.New) > 0 {
+	if code := answer.code(known != nil); code != 0 {
 		cancel()
 		stop()
-		os.Exit(1)
+		os.Exit(code)
 	}
+}
+
+// code is the exit code. Somebody who asks only for what is new must also hear
+// when a part of the list was not read: the new one can stand there.
+func (a certificateAnswer) code(remembered bool) int {
+	if len(a.New) > 0 || remembered && !a.Complete {
+		return 1
+	}
+	return 0
 }
 
 func writeCertificates(w io.Writer, a certificateAnswer, asJSON bool) {
@@ -79,7 +88,7 @@ func writeCertificates(w io.Writer, a certificateAnswer, asJSON bool) {
 	const most = 50
 	fmt.Fprintf(w, "%s\n  %d certificates that have not ended, as %s knows them\n", bold(a.Domain), len(a.Certificates), a.Source)
 	if !a.Complete {
-		fmt.Fprintf(w, "  %s  the list goes on, and the rest was not read\n", yellow("INCOMPLETE"))
+		fmt.Fprintf(w, "  %s  the list goes on, and the rest was not read. A new certificate can be missing here\n", yellow("INCOMPLETE"))
 	}
 	if len(a.New) > 0 {
 		fmt.Fprintf(w, "\n%s\n", bold("New since the last look:"))
