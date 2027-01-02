@@ -9,7 +9,7 @@ compatibility: >
   Documentation only. No tools, binary, network access, credentials or elevated privileges are required.
 metadata:
   author: simpleending
-  version: "0.7.1"
+  version: "0.7.2"
   source_repository: "https://github.com/simpleending/1-sec"
   security_policy: "https://github.com/simpleending/1-sec/blob/main/SECURITY.md"
   env_vars: []
@@ -18,8 +18,8 @@ metadata:
 
 # 1-SEC read-only advisor
 
-The published examples cover v0.7.1. Match every file and verification guide
-to its own release tag. Treat 0.7.2 development features as unreleased.
+The published examples cover v0.7.2. Match every file and verification guide
+to its own release tag.
 Local reporting requires no Fleet subscription. Hosted analysis uses service
 credentials. Community and Pro users manage their own keys for optional
 remote AI in the engine. Enterprise customers can opt in to key management.
@@ -60,16 +60,16 @@ cannot establish which image will run.
 
 ## Version and capability scope
 
-In v0.7.1 the read-only terminal inventory view, `1sec dashboard --exposure
+In v0.7.2 the read-only terminal inventory view, `1sec dashboard --exposure
 --once`, is useful only on an enrolled engine with authorized credentials and
 supplied advisory evidence. Missing reports are unknown. Do not send a
 provider request, import a report or change a finding on someone's behalf.
 
-In the 0.7.2 development terminal, a missing device count reads `open count
+In the terminal, a missing device count reads `open count
 unknown`. Keep an unknown fix, a vendor workaround and an explicit report of
 no known fix separate. A listed version does not establish installation.
 
-Use matching published release notes and verified archives. For v0.7.1,
+Use matching published release notes and verified archives. For v0.7.2,
 explain that the offline self-test checks local startup and sample routing.
 Live coverage, delivery and host effects require separate evidence. The
 operator can use the full dashboard to compare selected input counts with
@@ -82,7 +82,7 @@ command leaves the effect unknown. Never recommend an automatic retry
 after an ambiguous response. During a restart, preserve original and
 rotated logs and keep recovered records offline.
 
-For v0.7.1, distinguish a protection draft from an active
+For v0.7.2, distinguish a protection draft from an active
 service. File reader counts describe local observations. Gateway decisions
 require an enforcing integration even when the engine is running. A verified
 file restore covers only the observed paths at readback. Do not attribute
@@ -108,13 +108,13 @@ advisory is distinct from managed Linux/systemd API-key routes. Do not infer
 working inference, a consumer sign-in, or Windows credential setup. An
 unavailable route does not automatically fall back.
 
-In 0.7.2 development, `1sec config --validate --explain-ai` summarizes
+In 0.7.2, `1sec config --validate --explain-ai` summarizes
 declared AI advisory destinations and event fields. Add `--config <path>`
 to require a particular file. Triage and deep analysis may differ. Loopback
 describes the first hop only. The preview cannot prove approval, runtime
 activity, delivery or retention. Review Fleet and exposure separately.
 
-In 0.7.2 development, `1sec modules evidence --compare --gap-counts`
+In 0.7.2, `1sec modules evidence --compare --gap-counts`
 compares five Runtime Watcher gap indicators in two saved replies. Higher
 and lower describe the second value. An absent reading stays unknown.
 Source identity, time order and continuity need separate evidence. Loss
@@ -146,19 +146,19 @@ corresponding asset. The later start applies. Keep `max_age` and stale
 flags in force. Treat `before_window` as unresolved even if the version
 matches. A later export alone cannot make an early observation current.
 
-The 0.7.2 development command `1sec exposure versions` looks up an
+The command `1sec exposure versions` looks up an
 exact package name in saved component pages. A literal comparison needs
 a scope. Treat page totals as potentially filtered and check the export
 time. Keep asset names private. A missing match cannot prove absence
 and a version difference cannot establish vulnerability or patch status.
 
-In 0.7.2 development builds, configuration validation expects whole
+In 0.7.2, configuration validation expects whole
 numbers for the four API counts. The IoT activity multiplier accepts
 positive fractions. Both use unquoted numbers up to 2,147,483,647.
 These checks apply to enabled modules. A successful check alone cannot
 establish which limits a running instance uses.
 
-In 0.7.2 development, a partial OpenAPI check leaves part of the
+In 0.7.2, a partial OpenAPI check leaves part of the
 request unverified. A schema mismatch says nothing about the response.
 Treat blocked and allowed counts as application reports. Keep conflicting,
 pending and unconfirmed outcomes separate. A response code alone cannot
@@ -170,7 +170,7 @@ must add up to `flagged`. Keep untracked, evicted and rejected counts
 separate. A readable `blocked` value can be zero. A missing value cannot
 stand in for zero.
 
-In the 0.7.2 development build, a dataset revision plan warning can mean
+In 0.7.2, a dataset revision plan warning can mean
 the configured source list excludes the dataset source. A malformed
 dataset or retrieval source list fails validation for the enabled module
 even without a plan. Distinguish the source from the reporter. Count
@@ -202,7 +202,7 @@ establish input delivery or a successful check.
 
 ## Interpreting a development input report
 
-The 0.7.2 development report uses operator-selected receipt intervals at
+The report uses operator-selected receipt intervals at
 each engine snapshot. An overdue receipt can reflect a quiet source.
 A recent receipt can still lack fields. Unknown timing means the interval
 could not be measured. Treat missing machines and detector execution as
@@ -323,7 +323,7 @@ With `modules evidence`, `status --inputs-stdin` and the saved benchmark reader,
 Check table captions on printed reports. Totals cover all built-in modules.
 Expand guidance before printing to include it. The saved HTML still contains every row.
 
-In 0.7.2 development, an LLM Firewall alert with `assessment_basis` set to
+In 0.7.2, an LLM Firewall alert with `assessment_basis` set to
 `chat_classifier_only` rests on the local classifier alone. Pasted documents
 and requests for a summary can trigger it. Ask for the operator's review of
 the request and the answer before you call it misuse.
@@ -331,7 +331,7 @@ the request and the answer before you call it misuse.
 If Linux process notifications report `degraded` with `incomplete_stream`,
 some notifications were missed. A later reconnect does not fill the gap.
 
-## Reviewing saved alerts in 0.7.2 development
+## Reviewing saved alerts
 
 The offline timeline links exact event references within one supplied
 scope over 15 minutes. Local alert links stay on one engine. File labels
@@ -404,8 +404,8 @@ An overlapping range or clock-limited timing cannot establish a direction.
 ## Release verification for human operators
 
 Use the exact published release, not a draft or an unversioned asset. The
-[official v0.7.1 release](https://github.com/simpleending/1-sec/releases/tag/v0.7.1)
-and [its signed-checksum guide](https://github.com/simpleending/1-sec/blob/v0.7.1/docs/agents.md#preflight-and-compatibility)
+[official v0.7.2 release](https://github.com/simpleending/1-sec/releases/tag/v0.7.2)
+and [its signed-checksum guide](https://github.com/simpleending/1-sec/blob/v0.7.2/docs/agents.md#preflight-and-compatibility)
 are examples for that version only. For a different published version use
 that version's official release instructions.
 

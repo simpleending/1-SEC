@@ -11,7 +11,7 @@ it sends alert details, and only when a person asks.
 
 ## Review AI sharing
 
-In 0.7.2 development, run `1sec config --validate --explain-ai` to see the
+In 0.7.2, run `1sec config --validate --explain-ai` to see the
 AI Analysis Engine settings selected by normal config resolution. Add
 `--config <path>` to require a specific file. Without an explicit file,
 validation may use defaults. Use the default table format and omit
@@ -151,7 +151,7 @@ or confirm a working connection.
 ## Ask a second opinion on chat messages
 
 The LLM Firewall reads every chat message with its own rules and a small
-built-in classifier. In 0.7.2 development, you can also connect a larger model
+built-in classifier. In 0.7.2, you can also connect a larger model
 for the messages that the classifier finds unclear. This is off by default.
 
 Before you turn it on, know what it does:
@@ -213,7 +213,7 @@ built-in checks continue.
 
 `1sec alerts explain <alert-id>` asks the AI model that you connected about one
 alert. The answer says in plain words what happened, whether it looks real or
-harmless, why, and what to look at next. New in 0.7.2 development and off by
+harmless, why, and what to look at next. New in 0.7.2 and off by
 default.
 
 - **You start it.** Nothing is sent until a person runs the command, or calls

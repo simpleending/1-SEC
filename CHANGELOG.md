@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the latest published changes.
+Nothing yet.
+
+## v0.7.2
+
+Released 2027-01-02. The [release notes](docs/security-updates/2027-01-02-v0.7.2.md) give the short version and what to know before you upgrade.
 
 ### Checks you can run at once
 
@@ -350,7 +354,7 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 - [Offline benchmarks](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#check-which-inputs-actually-counted) now attribute alerts to input IDs, check individual receipts outside the timer and count shared cases once. Unplanned dataset warnings remain separate from unexpected flags. A [standalone results reader](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#check-a-saved-benchmark-run) checks saved runs before exporting a table, CSV or JSON.
 - [Compare saved review decisions](docs/security-updates/2026-12-29-v0.7.2-alert-timeline.md#compare-alerts-with-saved-reviews) with alerts by scope and module. The offline timeline separates conflicting records and shared-key decisions. Reviewer names and notes stay out of the report. [Review gaps](docs/security-updates/2026-12-29-v0.7.2-alert-timeline.md#why-review-evidence-is-missing) now explain missing evidence per scope, module and alert in text, JSON and HTML.
 - Follow [shared event references and local alerts](docs/security-updates/2026-12-29-v0.7.2-alert-timeline.md) across saved pages with `1sec correlator timeline`. Export a private HTML report or JSON. The CLI and full dashboard also show advisory counts and pending queue entries when available.
-- Review [selected-input timing](docs/module-status-meaning.md#review-input-timing-in-a-development-build) in the terminal or compare up to 32 saved snapshots offline. Check an expected roster for missing machines and old snapshots. Optional per-module limits distinguish late receipts from missing measurements. The local HTML report needs no server.
+- Review [selected-input timing](docs/module-status-meaning.md#review-input-timing) in the terminal or compare up to 32 saved snapshots offline. Check an expected roster for missing machines and old snapshots. Optional per-module limits distinguish late receipts from missing measurements. The local HTML report needs no server.
 
 ## v0.7.1
 

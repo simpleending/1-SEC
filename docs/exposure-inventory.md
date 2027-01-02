@@ -34,7 +34,7 @@ An outdated version alone cannot establish that a specific advisory applies. If 
 
 ### Read the terminal labels
 
-In the 0.7.2 development build, the brief and full views show stale or disputed evidence before the version. A device's open count and the number of matches on a filtered page can differ.
+In 0.7.2, the brief and full views show stale or disputed evidence before the version. A device's open count and the number of matches on a filtered page can differ.
 
 | Terminal text | Meaning |
 | --- | --- |
@@ -74,7 +74,7 @@ For machine-readable local output use `1sec exposure --view findings --limit 5` 
 
 ## Look up a package in saved inventory
 
-In the 0.7.2 development build, `1sec exposure versions` reads saved JSON from standard input. It works offline without a profile or an engine. Use a component page previously saved from `1sec exposure --view components`, or a JSON array of those pages. Keep the input and output private because they include asset labels and software versions.
+In 0.7.2, `1sec exposure versions` reads saved JSON from standard input. It works offline without a profile or an engine. Use a component page previously saved from `1sec exposure --view components`, or a JSON array of those pages. Keep the input and output private because they include asset labels and software versions.
 
 For example, look for the fictional package `sketch` in any scope. Then check its npm records against a version specified by your team.
 

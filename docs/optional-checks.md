@@ -444,7 +444,7 @@ modules:
 
 The engine reads the operating system's process list on Linux, Windows and macOS, and sends each new process through the runtime checks.
 
-- A process that starts and ends between two reads is missed, unless the system announces it: on Linux through the [process notifications](#optional-linux-process-notifications-in-the-072-candidate) below, on Windows through [its own records](#short-programs-on-windows). macOS has nothing of this kind. `short_programs` under `process_monitor` in `GET /api/v1/modules` says whether such programs are seen.
+- A process that starts and ends between two reads is missed, unless the system announces it: on Linux through the [process notifications](#optional-linux-process-notifications) below, on Windows through [its own records](#short-programs-on-windows). macOS has nothing of this kind. `short_programs` under `process_monitor` in `GET /api/v1/modules` says whether such programs are seen.
 - Without enough permission, some processes have no path or command line. The state then shows `degraded`.
 - Command lines are not published to the event bus. When one contains a known command that deletes backups or wipes disks, only that command is passed to the ransomware module. Alerts hide values that look like secrets. That is best effort: an unlabeled short secret can remain.
 - Above the limit per minute, new processes are counted but not checked. An alert says so, at most once an hour.
@@ -452,7 +452,7 @@ The engine reads the operating system's process list on Linux, Windows and macOS
 
 **With the [Linux service](service.md):** `packaging/systemd/1sec.service` runs the engine as its own user without special rights. It then reads the process list, but not the program path of other users, and the state shows `degraded`. That service also cannot look into the folders of people, so start entries there are not seen and are named in `not_readable`. The check of opened files and the kernel checks below need root or the rights named there, so they are `unavailable` with that service. The process notifications work there on Linux 6.6 or newer. With [`1sec service install --full`](service.md#a-linux-service-that-can-see-and-stop) all of them work.
 
-### Optional Linux process notifications in the 0.7.2 candidate
+### Optional Linux process notifications
 
 With the process check on, the engine also asks Linux to announce each program start (the process connector). Set `kernel_process_events: false` in the same settings block to turn this off. Before Linux 6.6 it needs root, or the network administration right (`CAP_NET_ADMIN`). The host must support the connector and accept a subscription from the current namespace and account. No additional service or driver is bundled.
 
@@ -745,7 +745,7 @@ sudo 1sec usb allow       # ends the block
 
 ## Accept only fixed JSON choices on a route
 
-This 0.7.2 development feature is for Go applications. `guard.RequireJSON` in `pkg/guard` checks a small JSON request before your handler runs:
+This is for Go applications. `guard.RequireJSON` in `pkg/guard` checks a small JSON request before your handler runs:
 
 ```go
 handler, err := guard.RequireJSON(guard.JSONContract{
@@ -789,7 +789,7 @@ After the request event, send an event with the same `request_id`:
 
 Values are `blocked`, `allowed` and `completed`. An alert is raised when a flagged request was allowed, or when reports disagree. Without a report, the result is `unconfirmed`. The gateway must create the request ID itself, and its source must differ from the source that sent the request. Do not let a gateway decide by looking for an alert: from 0.7.2 on, the same attack again from one address raises no second alert. [Ask about the request itself](web-and-api.md) instead. The name `sensor/edge-gateway` needs a sensor credential of that name, enrolled for module `external` and type `http_response`. A shared key cannot use a `sensor/` name. If you list a plain source name instead, any holder of the shared key can write it.
 
-### Reading application reports in 0.7.2 development
+### Reading application reports
 
 A flagged request starts as pending. At the configured timeout it becomes unconfirmed. A matching application report can update that result for another ten minutes if the tracker still holds the entry. At the cutoff the request leaves the table. Its last result stays in the counters. Reading status just before the cutoff no longer extends the reporting window.
 
@@ -845,7 +845,7 @@ For a pipeline with routine revisions, enable `require_signed` and keep the stat
 
 ## Match a pre-approved batch of unsigned revisions
 
-For an observation-only feed with an independent change record, the 0.7.2 candidate can compare each report with a local schedule. Use signed lineage when the publisher supports it. An unsigned report can repeat a known hash without proving anything about the actual file.
+For an observation-only feed with an independent change record, 1-SEC can compare each report with a local schedule. Use signed lineage when the publisher supports it. An unsigned report can repeat a known hash without proving anything about the actual file.
 
 The following fictional example lists the initial batch followed by one planned replacement. Replace the sample digests with those from an independently approved record. Never build this file from the reports being checked.
 
@@ -1314,7 +1314,7 @@ modules:
       behavior_spike_threshold: 3   # times the usual activity of a device
 ```
 
-In the 0.7.2 development build, run `1sec config --validate` to check these limits. For enabled modules, validation checks these fields before opening optional module files. Omit a field to keep its default.
+In 0.7.2, run `1sec config --validate` to check these limits. For enabled modules, validation checks these fields before opening optional module files. Omit a field to keep its default.
 
 | Setting | Accepted value |
 | --- | --- |

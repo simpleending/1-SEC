@@ -1,6 +1,6 @@
 # Fleet desk
 
-Fleet desk is a local review workspace in the 0.7.2 development source. Open [index.html](index.html) in a recent browser and select **Try an example**. The fictional print studio has four expected engines. One is missing, one is overdue, and one module has changed. No service, hosted account, package install or connection to an engine is required.
+Fleet desk is a local review workspace in the source tree of 0.7.2. Open [index.html](index.html) in a recent browser and select **Try an example**. The fictional print studio has four expected engines. One is missing, one is overdue, and one module has changed. No service, hosted account, package install or connection to an engine is required.
 
 To serve it internally, keep this directory together on a trusted static site. Serve the HTML, JavaScript and CSS as their normal file types. The page needs its own scripts and stylesheet. It has no external assets, upload endpoint or background refresh. Never put private plans, exports or credentials in the served directory.
 

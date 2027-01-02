@@ -33,7 +33,7 @@ These four observations use different evidence and denominators. Do not add or s
 
 ## Read dashboard status notices
 
-The 0.7.2 development dashboard distinguishes a failed status read from a partial reply.
+The dashboard distinguishes a failed status read from a partial reply.
 
 | Display | What it means |
 |---|---|
@@ -47,7 +47,7 @@ On short screens, `read/size` or `read/size err` means a read failed or the resp
 
 ## Read the terminal event counts
 
-The 0.7.2 development dashboard keeps each number with its label where it fits. At the narrowest widths, a long value can sit on an indented line immediately below its label.
+The dashboard keeps each number with its label where it fits. At the narrowest widths, a long value can sit on an indented line immediately below its label.
 
 - Read `published` and `publish failures` separately from the rate. A rate marked `sampling` or `reset` has no current numeric value.
 - `Unmatched` and `drops` report separate counters. The current drop counter cannot establish loss-free delivery from a zero reading. The dashboard shows `unknown` for that case and preserves positive values.
@@ -57,7 +57,7 @@ If the terminal runs out of lines, `1sec dashboard --once --full` gives a new sn
 
 ## Read file reader counts
 
-The 0.7.2 development dashboard shows four counts when the reply supplies file reader details. Long lines wrap between fields. A short screen may show only the highest priority fields. For example, **Readers impaired 1 unconfirmed 4** means one impaired reader and four unconfirmed lines. The two counts use different units.
+The dashboard shows four counts when the reply supplies file reader details. Long lines wrap between fields. A short screen may show only the highest priority fields. For example, **Readers impaired 1 unconfirmed 4** means one impaired reader and four unconfirmed lines. The two counts use different units.
 
 - **Impaired**, **waiting** and **active** count readers. The waiting and impaired counts can overlap. Do not add them to the active count.
 - **Unconfirmed** counts lines. These can include filtered lines and publish errors. Zero unconfirmed lines cannot establish downstream delivery.
@@ -67,7 +67,7 @@ When height is limited, **+ more** indicates additional fields. If both impaired
 
 ## Read the terminal alert counts
 
-The 0.7.2 development overview separates three counts.
+The overview separates three counts.
 
 | Example | Meaning |
 |---|---|
@@ -81,7 +81,7 @@ The overall line stays quiet when both totals are zero or both fields are absent
 
 ## Read the terminal module counts
 
-In the 0.7.2 development overview, `1/1 modules enabled` describes the rows the engine returned. The next line uses the full 16-module catalog. For example, `Built-ins 1/16 sampled 15 absent` means one built-in supplied selected-input samples and 15 were missing from that reply. The full snapshot lists absent built-in names in catalog order.
+In the overview, `1/1 modules enabled` describes the rows the engine returned. The next line uses the full 16-module catalog. For example, `Built-ins 1/16 sampled 15 absent` means one built-in supplied selected-input samples and 15 were missing from that reply. The full snapshot lists absent built-in names in catalog order.
 
 | Label | Meaning in the built-in count |
 |---|---|
@@ -98,7 +98,7 @@ These counts describe selected inputs at one snapshot. They cannot establish mod
 
 ## Find a module in the terminal
 
-In the 0.7.2 development build, `1sec dashboard --view modules` shows one row per built-in from the existing modules reply. To read one snapshot, add `--once`. To see an individual module, use its exact ID.
+In 0.7.2, `1sec dashboard --view modules` shows one row per built-in from the existing modules reply. To read one snapshot, add `--once`. To see an individual module, use its exact ID.
 
 ```sh
 1sec dashboard --view modules --once
@@ -123,7 +123,7 @@ Other filter text keeps the general field search. Use `--once --raw` without a f
 
 ## Which events count as samples?
 
-The 0.7.2 development build includes an input reference for each of the 16 built-ins. In the terminal Modules view, filter by an exact ID. **Input scope** says which records the selected-input counts cover. It describes the counter even when the current reading is unknown. **What counts** points to that module’s reference.
+Version 0.7.2 includes an input reference for each of the 16 built-ins. In the terminal Modules view, filter by an exact ID. **Input scope** says which records the selected-input counts cover. It describes the counter even when the current reading is unknown. **What counts** points to that module’s reference.
 
 ```sh
 1sec modules info cloud_posture
@@ -142,7 +142,7 @@ The 0.7.2 development build includes an input reference for each of the 16 built
 
 ## Read handler activity
 
-In 0.7.2 development, the text view of `1sec status` and the full terminal dashboard show activity for all 16 built-ins from the existing status reply. The compact dashboard uses spare rows after alert totals, notices and file readers. The handler summary comes first, followed by poll and delivery warnings when there is room. When space is tight, use `1sec dashboard --once --full` to see each module.
+In 0.7.2, the text view of `1sec status` and the full terminal dashboard show activity for all 16 built-ins from the existing status reply. The compact dashboard uses spare rows after alert totals, notices and file readers. The handler summary comes first, followed by poll and delivery warnings when there is room. When space is tight, use `1sec dashboard --once --full` to see each module.
 
 | State | What the engine reported |
 | --- | --- |
@@ -169,9 +169,9 @@ The HTTP 2xx count is cumulative since startup. Queue and circuit counts describ
 
 The **Blocking** line shows the setting and the engine’s current count separately. Off and dry run take precedence over a positive capability flag. An existing count can remain visible in either mode. A count alone cannot show whether new requests are being stopped.
 
-## Review input timing in a development build
+## Review input timing
 
-The 0.7.2 development branch adds an optional report to `1sec status`. It compares each module's last selected-input receipt with the time on that same engine's snapshot. A report saved yesterday still shows yesterday's ages. Check the snapshot date before acting on it.
+Version 0.7.2 adds an optional report to `1sec status`. It compares each module's last selected-input receipt with the time on that same engine's snapshot. A report saved yesterday still shows yesterday's ages. Check the snapshot date before acting on it.
 
 ```sh
 1sec status --inputs
@@ -335,7 +335,7 @@ The summary omits labels, timestamps and individual engine rows entirely. The de
 
 ## Read a saved modules reply
 
-In the 0.7.2 development build, use `1sec modules evidence` to check which details were included in a saved `/api/v1/modules` response. The command reads one JSON document from standard input. It makes no API request. The output of `1sec modules --json` is a catalog. A status snapshot contains different fields. Neither supplies the required evidence.
+In 0.7.2, use `1sec modules evidence` to check which details were included in a saved `/api/v1/modules` response. The command reads one JSON document from standard input. It makes no API request. The output of `1sec modules --json` is a catalog. A status snapshot contains different fields. Neither supplies the required evidence.
 
 In a shell with input redirection, use an existing saved response or the fictional example below. Choose a fresh filename for each [file export](#review-a-saved-snapshot-or-a-group-offline).
 
@@ -369,12 +369,12 @@ For a small example, save this as `modules.json` in an empty directory.
 Here the monitor reported 12 starts, zero failed polls and unavailable kernel notifications. The overall state includes kernel issues. A degraded monitor can still poll. The reply gives no count of loss signals, so that field displays a dash in the report and `null` in JSON. The other 15 built-ins are missing from this example.
 
 - **Process monitor** shows the polling interval, startup baseline, tracked processes, starts, dropped starts, failed polls, unreadable entries at the last poll and starts with an unknown command line. Brief processes can end between polls.
-- **Linux kernel notifications** shows fork, exec and exit notifications, loss signals and extra polls. Threads and repeated execs can contribute notifications. A loss signal indicates a gap of unknown size. See [optional Linux process notifications](optional-checks.md#optional-linux-process-notifications-in-the-072-candidate).
+- **Linux kernel notifications** shows fork, exec and exit notifications, loss signals and extra polls. Threads and repeated execs can contribute notifications. A loss signal indicates a gap of unknown size. See [optional Linux process notifications](optional-checks.md#optional-linux-process-notifications).
 - **Not reported** means there is no readable section. **Unknown** means a section exists with no recognized state. Zeros can be defaults, especially before observation begins. Neither a zero nor a missing section proves that monitoring ran or was turned off.
 
 ### Read application outcomes
 
-In 0.7.2 development, `1sec modules evidence` reads application reports for API Fortress, Injection Shield and LLM Firewall. The application supplies these results. An independent check is still necessary to establish that a request was actually stopped.
+In 0.7.2, `1sec modules evidence` reads application reports for API Fortress, Injection Shield and LLM Firewall. The application supplies these results. An independent check is still necessary to establish that a request was actually stopped.
 
 For example, a saved reply might show **17 flagged requests**. The application reported 5 blocked and 2 allowed. Another 3 are pending, 1 has conflicting reports and 6 are unconfirmed. These five numbers must add up to 17. The final three counters describe tracking or reporting gaps. Adding them would count some requests twice.
 
