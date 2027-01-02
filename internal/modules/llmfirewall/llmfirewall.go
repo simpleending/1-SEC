@@ -234,13 +234,12 @@ func (f *Firewall) readPrompt(event *core.SecurityEvent, way reading) []Finding 
 	var detections []InputDetection
 	level := core.SeverityInfo
 	for _, part := range parts {
-		if !way.piece(func() {
-			found := f.scanText(part)
-			detections = append(detections, found...)
-			level = max(level, f.weigh(part, found))
-		}) {
+		if way.over() {
 			break
 		}
+		found := f.scanText(part)
+		detections = append(detections, found...)
+		level = max(level, f.weigh(part, found))
 	}
 	embeddedContent, _ := core.ScanText(firstDetail(event, "context", "rag_context"), inputScanLimit)
 	if embeddedContent != "" {
@@ -281,6 +280,7 @@ func (f *Firewall) readPrompt(event *core.SecurityEvent, way reading) []Finding 
 		}
 	}
 
+	way.sofar.add(attackFinding(detections, level, false)...)
 	suspected, source, inEarlier := false, prompt, false
 	for _, text := range slices.Backward(way.earlier) { // not a turn of its own: each one was a turn before
 		if way.over() {
@@ -304,22 +304,16 @@ func (f *Firewall) readPrompt(event *core.SecurityEvent, way reading) []Finding 
 		f.askSecondOpinion(event, prompt)
 	}
 
+	result := attackFinding(detections, level, inEarlier)
+	if len(result) == 0 {
+		return nil
+	}
+	maxSeverity := result[0].severity
 	categories := make(map[string]bool)
 	patterns := make(map[string]bool)
 	for _, d := range detections {
-		if d.Category == "multi_turn_attack" {
-			level = max(level, d.Severity)
-		}
 		categories[d.Category] = true
 		patterns[d.PatternName] = true
-	}
-	if level == core.SeverityInfo {
-		return nil
-	}
-	maxSeverity := level
-	result := []Finding{{Group: groupAttacks, Rule: strings.Join(sortedNames(categories), ", "), severity: level, Earlier: inEarlier}}
-	if level < core.SeverityHigh {
-		result[0].Group = groupSuspected
 	}
 
 	// A test run is told once an hour and at a low level. It is never silent.
@@ -388,6 +382,26 @@ func (f *Firewall) readPrompt(event *core.SecurityEvent, way reading) []Finding 
 		f.pipeline.Process(alert)
 	}
 	return result
+}
+
+// attackFinding sums up what was found in a prompt. It is empty if that is no
+// more than a note.
+func attackFinding(detections []InputDetection, level core.Severity, earlier bool) []Finding {
+	categories := make(map[string]bool)
+	for _, d := range detections {
+		if d.Category == "multi_turn_attack" {
+			level = max(level, d.Severity)
+		}
+		categories[d.Category] = true
+	}
+	if level == core.SeverityInfo {
+		return nil
+	}
+	group := groupAttacks
+	if level < core.SeverityHigh {
+		group = groupSuspected
+	}
+	return []Finding{{Group: group, Rule: strings.Join(sortedNames(categories), ", "), severity: level, Earlier: earlier}}
 }
 
 func (f *Firewall) recordWebTaint(event *core.SecurityEvent) {

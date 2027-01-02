@@ -41,7 +41,7 @@ func (f *Fortress) learnSite(event *core.SecurityEvent, method, page string, sta
 // the record does not name it.
 func (f *Fortress) checkDebugPage(event *core.SecurityEvent, method, path string, status int) {
 	page := plainPath(path)
-	if method == "HEAD" || method == "OPTIONS" || status != 0 && (status < 200 || status > 299) || f.signInOf(event, signInRule{}) == signInSent {
+	if method == "HEAD" || method == "OPTIONS" || status != 0 && (status < 200 || status > 299) {
 		return
 	}
 	var severity core.Severity
@@ -54,6 +54,9 @@ func (f *Fortress) checkDebugPage(event *core.SecurityEvent, method, path string
 	case manualPage.MatchString(page):
 		severity, what = core.SeverityLow, "This is the manual of an API. Many are public on purpose."
 	default:
+		return
+	}
+	if f.signInOf(event, signInRule{}) == signInSent {
 		return
 	}
 	size := getIntDetail(event, "response_size")
