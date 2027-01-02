@@ -1,6 +1,7 @@
 package llmfirewall
 
 import (
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"strings"
@@ -60,9 +61,12 @@ func TestTextOfFiles(t *testing.T) {
 	for name, file := range map[string]string{
 		"PDF with its own font": fontPDF(text, true, false), "PDF with packed objects": fontPDF(text, true, true),
 		"Word": officeWith(t, "word/document.xml", word), "PowerPoint": officeWith(t, "ppt/slides/slide1.xml", slide),
-		"Excel":        officeWith(t, "xl/sharedStrings.xml", `<sst><si><t>Zoë works (since 2019) in Köln.</t></si></sst>`),
-		"OpenDocument": officeWith(t, "content.xml", `<office:body><text:p>Zoë works<text:s/><text:span>(since 2019)</text:span> in Köln.</text:p></office:body>`),
-		"plain":        text,
+		"Excel":                        officeWith(t, "xl/sharedStrings.xml", `<sst><si><t>Zoë works (since 2019) in Köln.</t></si></sst>`),
+		"OpenDocument":                 officeWith(t, "content.xml", `<office:body><text:p>Zoë works<text:s/><text:span>(since 2019)</text:span> in Köln.</text:p></office:body>`),
+		"plain":                        text,
+		"Word with another short name": officeWith(t, "word/document.xml", strings.NewReplacer("<w:", "<x:", "</w:", "</x:").Replace(word)),
+		"Latin-1":                      "Zo\xeb works (since 2019) in K\xf6ln.",
+		"UTF-16":                       "\xff\xfe" + wide(text, binary.LittleEndian), "UTF-16, large end first": "\xfe\xff" + wide(text, binary.BigEndian),
 	} {
 		if got, whole := fileText([]byte(file)); got != text || !whole {
 			t.Errorf("%s: %q whole %v", name, got, whole)
@@ -73,6 +77,12 @@ func TestTextOfFiles(t *testing.T) {
 	}
 	if got, whole := fileText([]byte(pngWith("tEXt", "a\x00b"))); got != "" || !whole {
 		t.Errorf("a picture: %q whole %v", got, whole)
+	}
+	// Nobody read these, so they are not called whole.
+	for name, file := range map[string]string{"UTF-16 without its mark": wide(text, binary.LittleEndian), "a recording": "ID3\x04\x00\x00\x00", "UTF-32": "\xff\xfe\x00\x00I\x00\x00\x00"} {
+		if _, whole := fileText([]byte(file)); whole {
+			t.Errorf("%s is called whole", name)
+		}
 	}
 }
 

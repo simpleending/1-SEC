@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -768,9 +769,24 @@ func (g *gateway) report(raw json.RawMessage, name, before, orders string) map[s
 		details["changed_from"] = before
 	}
 	if at, err := RemoteAddress(g.URL); err == nil {
-		details["mcp_server_url"] = at.Scheme + "://" + at.Host + at.Path // the rest can hold a key
+		details["mcp_server_url"] = at.Scheme + "://" + at.Host + pathWithoutKeys(at.Path) // the rest can hold a key
 	}
 	return details
+}
+
+var plainPiece = regexp.MustCompile(`^(?:[A-Za-z]*|[vV]?[0-9]{1,4})$`)
+
+// pathWithoutKeys hides the parts of a path that look like a key: long, with
+// letters and digits mixed. "my-company-tools-v2" is a name.
+func pathWithoutKeys(path string) string {
+	parts := strings.Split(path, "/")
+	for i, part := range parts {
+		if len(part) >= 20 && strings.ContainsAny(part, "0123456789") && slices.ContainsFunc(strings.FieldsFunc(part, func(r rune) bool { return strings.ContainsRune("-_.", r) }),
+			func(piece string) bool { return !plainPiece.MatchString(piece) }) {
+			parts[i] = "***"
+		}
+	}
+	return strings.Join(parts, "/")
 }
 
 func (g *gateway) send(tools []map[string]any) {

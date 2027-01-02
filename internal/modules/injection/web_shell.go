@@ -26,7 +26,12 @@ var (
 	// commandField is a parameter that carries a system command, and the
 	// commands are those that somebody types first on a strange computer.
 	commandField  = regexp.MustCompile(`(?i)^(cmd|command|exec|execute|shell|system|run|c|x|e)$`)
-	systemCommand = regexp.MustCompile(`(?i)^\s*((cmd(\.exe)?\s+/[ck]|(/usr)?/bin/(ba)?sh\s+-c)\s+)?"?(whoami|id|uname|ipconfig|ifconfig|ip\s+a(ddr)?|net1?\s+(user|group|localgroup|view|share)|nltest|quser|systeminfo|tasklist|hostname|netstat|pwd|dir|ls|cat\s+[/~.]|type\s+[a-z]:|powershell|pwsh|certutil|bitsadmin|wget|curl)($|[\s;&|"+.])`)
+	systemCommand = regexp.MustCompile(`(?i)^\s*((cmd(\.exe)?\s+/[ck]|(/usr)?/bin/(ba)?sh\s+-c)\s+)?"?(whoami|id|uname|ipconfig|ifconfig|ip\s+a(ddr)?|net1?\s+(user|group|localgroup|view|share)|nltest|quser|systeminfo|tasklist|hostname|netstat|pwd|dir|ls|cat\s+[/~.][^\s;&|]*|type\s+[a-z]:[^\s;&|]*|powershell|pwsh|certutil|bitsadmin|wget|curl)($|[\s;&|"+.])`)
+	// plainWord is a command without anything after it. "id" or "hostname" is then
+	// more often the column to sort by. clearWord in a clearField is no such value.
+	plainWord  = regexp.MustCompile(`(?i)^[\s"]*\w+(\.\w*)?"?(\s+(asc|desc))?\s*$`)
+	clearField = regexp.MustCompile(`(?i)^(cmd|command|exec|execute|shell)$`)
+	clearWord  = regexp.MustCompile(`(?i)^[\s"]*(whoami|uname|ipconfig|ifconfig|systeminfo|tasklist|nltest|quser)\b`)
 )
 
 type uploadedScript struct {
@@ -88,7 +93,10 @@ func (s *Shield) checkScriptUpload(event *core.SecurityEvent) (reported bool) {
 	default:
 		return false
 	}
-	s.shells.scripts.Add(base, uploadedScript{at: time.Now(), from: core.AddressKey(event.SourceIP)})
+	// What the server or the door refused was not saved, so nobody can open it.
+	if !strings.HasPrefix(core.DetailText(event, "status_code"), "4") && core.DetailText(event, core.WebDoorMark) != "refused" {
+		s.shells.scripts.Add(base, uploadedScript{at: time.Now(), from: core.AddressKey(event.SourceIP)})
+	}
 	if core.OwnTestRun(event) {
 		severity = core.SeverityLow
 	}
@@ -98,8 +106,9 @@ func (s *Shield) checkScriptUpload(event *core.SecurityEvent) (reported bool) {
 	return true
 }
 
-// sentCommand returns the system command that a request carries, or "".
-func sentCommand(event *core.SecurityEvent, path string) string {
+// sentCommand returns the system command that a request carries, or "". It is
+// sure when the text cannot well be an ordinary value.
+func sentCommand(event *core.SecurityEvent, path string) (command string, sure bool) {
 	_, inPath, _ := strings.Cut(path, "?")
 	for _, text := range []string{inPath, shortDetail(event, "query"), shortDetail(event, "query_string"), shortDetail(event, "body")} {
 		for pair := range strings.SplitSeq(strings.TrimPrefix(text, "?"), "&") {
@@ -107,53 +116,100 @@ func sentCommand(event *core.SecurityEvent, path string) string {
 			if !found || !commandField.MatchString(name) {
 				continue
 			}
-			if value = normalizeInput(value); systemCommand.MatchString(value) {
-				return truncate(value, 80)
+			if value = normalizeInput(value); !systemCommand.MatchString(value) {
+				continue
+			}
+			if !plainWord.MatchString(value) || clearField.MatchString(name) && clearWord.MatchString(value) {
+				return truncate(value, 80), true
+			}
+			if command == "" {
+				command = truncate(value, 80)
 			}
 		}
 	}
-	return ""
+	return command, false
 }
 
-// scriptCall looks for a request that uses a web shell: it sends a system command
+// shellCall is a request that seems to use a web shell.
+type shellCall struct {
+	severity      core.Severity
+	page, command string
+	sure          bool // about the command
+	stranger      bool // only opens a name that another address uploaded
+}
+
+// scriptCall gives what shellUse finds outside the exceptions of the owner.
+func (s *Shield) scriptCall(event *core.SecurityEvent) (shellCall, bool) {
+	call, found := s.shellUse(event)
+	if !found || call.command == "" {
+		return call, found
+	}
+	page := core.DetailText(event, "path")
+	if page == "" {
+		page = core.DetailText(event, "url")
+	}
+	for _, exception := range s.exceptions.For(core.ExceptionPage(event, page)) {
+		if !exception.Covers(shellRule, shellRule, call.severity) {
+			continue
+		}
+		rest, ok := withoutParameter(event, exception.Parameter())
+		if !ok {
+			continue
+		}
+		event = rest
+		if call, found = s.shellUse(event); call.command == "" {
+			exception.Hit()
+			break
+		}
+	}
+	return call, found
+}
+
+// shellUse looks for a request that uses a web shell: it sends a system command
 // to a script, or calls the script that was just uploaded. It counts nothing.
-func (s *Shield) scriptCall(event *core.SecurityEvent) (severity core.Severity, clean, command string, found bool) {
+func (s *Shield) shellUse(event *core.SecurityEvent) (shellCall, bool) {
 	path := shortDetail(event, "path", "url")
-	clean, _, _ = strings.Cut(path, "?")
+	clean, _, _ := strings.Cut(path, "?")
 	if i := strings.Index(clean, "://"); i >= 0 {
 		_, rest, _ := strings.Cut(clean[i+3:], "/")
 		clean = "/" + rest
 	}
 	base := baseName(clean)
 	if !serverScript.MatchString(base) && !scriptInside.MatchString(base) {
-		return 0, "", "", false
+		return shellCall{}, false
 	}
-	command = sentCommand(event, path)
+	command, sure := sentCommand(event, path)
 	inUploads := uploadFolder.MatchString(clean)
 	up, uploaded := s.shells.scripts.Get(base)
-	uploaded = uploaded && time.Since(up.at) < 24*time.Hour && (inUploads || up.from == core.AddressKey(event.SourceIP))
+	sender := up.from == core.AddressKey(event.SourceIP)
+	uploaded = uploaded && time.Since(up.at) < 24*time.Hour && (inUploads || sender)
 	if command == "" && !uploaded {
-		return 0, "", "", false
+		return shellCall{}, false
 	}
+	call := shellCall{severity: core.SeverityHigh, page: clean, command: command, sure: sure, stranger: command == "" && !sender}
 	status := core.DetailText(event, "status_code")
-	severity = core.SeverityHigh
 	switch {
 	case strings.HasPrefix(status, "4"):
-		severity = core.SeverityMedium // somebody looks for a shell that is not there
+		call.severity = core.SeverityMedium // somebody looks for a shell that is not there
+	case call.stranger:
+		call.severity = core.SeverityMedium // the site can have a page of this name
 	case uploaded || inUploads:
-		severity = core.SeverityCritical
+		call.severity = core.SeverityCritical
+	case !sure:
+		call.severity = core.SeverityMedium
 	}
 	if core.OwnTestRun(event) {
-		severity = core.SeverityLow
+		call.severity = core.SeverityLow
 	}
-	return severity, clean, command, true
+	return call, true
 }
 
 func (s *Shield) checkScriptCall(event *core.SecurityEvent) {
-	severity, clean, command, found := s.scriptCall(event)
+	call, found := s.scriptCall(event)
 	if !found {
 		return
 	}
+	severity, clean := call.severity, call.page
 	if !s.shells.told.Add(severity.String()+" "+core.AddressKey(event.SourceIP)+" "+truncate(clean, 200), "x") {
 		return
 	}
@@ -168,12 +224,18 @@ func (s *Shield) checkScriptCall(event *core.SecurityEvent) {
 			more = moreAttacksText
 		}
 	}
-	did := "called the script that was uploaded before"
-	if command != "" {
-		did = fmt.Sprintf("sent the system command %q to a script", command)
+	did, doubt := "called the script that was uploaded before", ""
+	switch {
+	case call.stranger:
+		did, doubt = "called a script with the name of a file that another address uploaded before", " Your site can have a page of its own with this name, so look at the file first."
+	case call.command != "":
+		did = fmt.Sprintf("sent the system command %q to a script", call.command)
+		if !call.sure && severity <= core.SeverityMedium {
+			doubt = " One word alone can also be an ordinary value, such as the column to sort by."
+		}
 	}
 	s.raiseShell(event, severity, "Web Shell Used",
-		fmt.Sprintf("%s %s at %s. If the server answered, the sender can run programs on it. Take the server off the network, keep the file for the investigation and replace the server's passwords and keys. MITRE ATT&CK T1505.003, T1059.", event.SourceIP, did, truncate(clean, 200))+more+doorAnswer(event),
+		fmt.Sprintf("%s %s at %s.%s If the server answered, the sender can run programs on it. Take the server off the network, keep the file for the investigation and replace the server's passwords and keys. MITRE ATT&CK T1505.003, T1059.", event.SourceIP, did, truncate(clean, 200), doubt)+more+doorAnswer(event),
 		"web_shell_command")
 }
 

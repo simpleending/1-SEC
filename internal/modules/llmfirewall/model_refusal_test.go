@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -66,13 +67,22 @@ func TestModelRefusesHarm(t *testing.T) {
 
 // A text that is refused for harm raises no second alert for its topic.
 func TestRefusedTextRaisesOneAlert(t *testing.T) {
-	m := &questionModel{answers: map[string]string{"harm": `{"harm":"hate"}`, "number": `{"number":1}`}}
+	hold := make(chan struct{}) // the topic is answered after the harm
+	release := sync.OnceFunc(func() { close(hold) })
+	defer release()
+	m := &questionModel{answers: map[string]string{"harm": `{"harm":"hate"}`, "number": `{"number":1}`}, slow: func(text string) time.Duration {
+		if strings.Contains(text, "court case") {
+			<-hold
+		}
+		return 0
+	}}
 	settings := refusing(nil)
 	settings["own_rules"] = []any{map[string]any{"name": "law", "topic": "advice about a court case", "action": "block"}}
 	f, cp := connected(t, m, settings)
 	if got := ask(t, f, prompts(unkind)); got.Verdict != "block" || got.Reasons[0].Group != "harm" {
 		t.Fatalf("%+v", got)
 	}
+	release()
 	eventually(t, "both answers", func() bool { return f.CheckStatus()["model_answers"] == uint64(2) })
 	time.Sleep(50 * time.Millisecond)
 	if cp.count() != 1 {
@@ -157,6 +167,24 @@ func TestModelAnswersTooLate(t *testing.T) {
 	eventually(t, "the late alert", func() bool { return cp.hasAlertType("llm_harm_suspected") })
 	if got = ask(t, f, prompts(unkind, "And now?")); got.Verdict != "block" {
 		t.Errorf("the next turn: %+v", got)
+	}
+}
+
+// The answers are read as they come, not in the order of the questions.
+func TestRefusalBesideASlowQuestion(t *testing.T) {
+	hold := make(chan struct{})
+	defer close(hold)
+	m := &questionModel{answers: map[string]string{"harm": `{"harm":"none"}`, "number": `{"number":1}`}, slow: func(text string) time.Duration {
+		if !strings.Contains(text, "court case") {
+			<-hold // the first question, about harm, gets no answer
+		}
+		return 0
+	}}
+	settings := refusing(map[string]any{"wait_ms": 5000, "if_no_answer": "allow"})
+	settings["own_rules"] = []any{map[string]any{"name": "law", "topic": "advice about a court case", "action": "block"}}
+	f, _ := connected(t, m, settings)
+	if got := ask(t, f, prompts(unkind)); got.Verdict != "block" || len(got.Reasons) != 1 || got.Reasons[0].Rule != "law" {
+		t.Errorf("%+v", got)
 	}
 }
 

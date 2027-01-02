@@ -33,6 +33,20 @@ func TestFilesOfALiteLLMRequest(t *testing.T) {
 	}
 }
 
+// A field of another type hides neither its own file nor the one beside it.
+func TestOddFieldHidesNoFile(t *testing.T) {
+	coded := base64.StdEncoding.EncodeToString([]byte("a note"))
+	var body liteLLMRequest
+	if err := json.Unmarshal([]byte(`{"structured_messages":[{"role":"user","content":[
+		{"type":"document","title":1,"source":{"type":"base64","media_type":"text/plain","data":"`+coded+`"}},
+		{"type":"file","file":{"file_data":"data:application/pdf;base64,`+coded+`","filename":"b.pdf"}}]}]}`), &body); err != nil {
+		t.Fatal(err)
+	}
+	if files, left := body.files(); len(files) != 2 || left != 0 || string(files[0].Data) != "a note" {
+		t.Errorf("%+v, %d left", files, left)
+	}
+}
+
 func TestLiteLLMReadsFilesInTheRequest(t *testing.T) {
 	s, e := chatServer(t, map[string]any{"chat_check": map[string]any{"enabled": true, "if_unchecked": "allow", "actions": map[string]any{"planted_orders": "block"}}})
 	ask := func(file string) string {

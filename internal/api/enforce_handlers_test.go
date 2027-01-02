@@ -1,11 +1,15 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
 	"github.com/rs/zerolog"
@@ -888,5 +892,40 @@ func TestEnforceRoutes_ReadOnlyKeyBlocked(t *testing.T) {
 		if w.Code != http.StatusForbidden {
 			t.Errorf("%s: status = %d, want %d (read-only key should be blocked)", route, w.Code, http.StatusForbidden)
 		}
+	}
+}
+
+// slowMailbox stands for a mail server that takes longer than the limits of this
+// server.
+type slowMailbox struct{}
+
+func (slowMailbox) Name() string { return "box" }
+func (slowMailbox) MoveMail(context.Context, core.MailPlace) (string, string, error) {
+	return "", "", errors.New("not here")
+}
+func (slowMailbox) ReturnMail(ctx context.Context, _ string) error {
+	select {
+	case <-time.After(900 * time.Millisecond):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestMailUndoOutlivesServerTimeouts(t *testing.T) {
+	core.RegisterMailMover("slow", slowMailbox{})
+	defer core.RegisterMailMover("slow", nil)
+	front := httptest.NewUnstartedServer(newTestServer(testEngine()).server.Handler)
+	front.Config.ReadTimeout, front.Config.WriteTimeout = 300*time.Millisecond, 300*time.Millisecond
+	front.Start()
+	defer front.Close()
+	r, _ := http.NewRequest("POST", front.URL+"/api/v1/enforce/rollback/"+core.MailIDPrefix+"1a2b3c4d5e", nil)
+	res, err := http.DefaultClient.Do(authReq(r))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if body, err := io.ReadAll(res.Body); err != nil || res.StatusCode != http.StatusOK || !strings.Contains(string(body), "verified") {
+		t.Fatalf("%d %v %s", res.StatusCode, err, body)
 	}
 }

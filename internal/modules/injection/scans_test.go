@@ -102,3 +102,86 @@ func TestDoorSeesAWebShell(t *testing.T) {
 		}
 	}
 }
+
+// shellAtDoor gives how sure the door is about a web shell, or "".
+func shellAtDoor(s *Shield, from, path, query string) (answer string) {
+	e := core.NewSecurityEvent("web_door", "http_request", core.SeverityInfo, "request")
+	e.SourceIP = from
+	e.Details = map[string]any{"method": "GET", "path": path, "query": query}
+	s.JudgeWeb(e, func(f core.WebFinding) {
+		if f.Rule == shellRule {
+			answer = f.Severity.String()
+		}
+	})
+	return answer
+}
+
+// "all" at the door refuses from HIGH on. A column to sort by must stay below.
+func TestOneOrdinaryWordIsNoSureWebShell(t *testing.T) {
+	s := startedShieldWithPipeline(t, core.NewAlertPipeline(zerolog.Nop(), 100))
+	for _, c := range []struct{ path, query, want string }{
+		{"/report.php", "c=hostname", "MEDIUM"}, {"/table.aspx", "x=id", "MEDIUM"}, {"/table.aspx", "x=id+desc", "MEDIUM"}, {"/files.php", "cmd=ls", "MEDIUM"}, {"/a.php", "c=whoami", "MEDIUM"},
+		{"/a.php", "cmd=whoami", "HIGH"}, {"/a.php", "c=uname+-a", "HIGH"}, {"/a.php", "c=id%3Bls", "HIGH"}, {"/a.php", "c=id&x=net+user", "HIGH"}, {"/a.php", "c=cmd+/c+dir", "HIGH"}, {"/a.php", "c=cat+/etc/passwd", "HIGH"}, {"/a.php", "x=type+c:%5Cboot.ini", "HIGH"},
+		{"/uploads/a.php", "c=id", "CRITICAL"},
+	} {
+		if got := shellAtDoor(s, "93.184.20.9", c.path, c.query); got != c.want {
+			t.Errorf("%s?%s: %q, want %s", c.path, c.query, got, c.want)
+		}
+	}
+}
+
+func TestExceptionForAWebShellCommand(t *testing.T) {
+	s, _, err := excepted(t, exception("/admin/run.php", "cmd", shellRule))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ path, query, want string }{
+		{"/admin/run.php", "cmd=whoami", ""}, {"/admin/run.php", "cmd=whoami&c=net+user", "HIGH"}, {"/other.php", "cmd=whoami", "HIGH"},
+	} {
+		if got := shellAtDoor(s, "93.184.20.9", c.path, c.query); got != c.want {
+			t.Errorf("%s?%s: %q, want %q", c.path, c.query, got, c.want)
+		}
+	}
+}
+
+func TestOneUploadDoesNotCloseAPage(t *testing.T) {
+	const sender, visitor = "93.184.20.9", "93.184.20.10"
+	upload := func(s *Shield, status int) {
+		_ = s.HandleEvent(webEvent("file_upload", map[string]any{"filename": "view.php", "content_type": "image/png", "status_code": status}))
+	}
+	s := startedShieldWithPipeline(t, core.NewAlertPipeline(zerolog.Nop(), 100))
+	upload(s, 200)
+	if got := shellAtDoor(s, visitor, "/files/view.php", ""); got != "" {
+		t.Errorf("another visitor: %s", got)
+	}
+	if got := shellAtDoor(s, visitor, "/files/view.php", "c=id"); got != "CRITICAL" {
+		t.Errorf("another visitor with a command: %q", got)
+	}
+	if got := shellAtDoor(s, sender, "/files/view.php", ""); got != "CRITICAL" {
+		t.Errorf("the sender: %q", got)
+	}
+	other := webEvent("http_request", map[string]any{"path": "/files/view.php", "status_code": 200})
+	other.SourceIP = visitor
+	if call, ok := s.scriptCall(other); !ok || call.severity != core.SeverityMedium {
+		t.Errorf("the log must still show another visitor as MEDIUM: %+v", call)
+	}
+	s = startedShieldWithPipeline(t, core.NewAlertPipeline(zerolog.Nop(), 100))
+	upload(s, 403)
+	if got := shellAtDoor(s, sender, "/files/view.php", ""); got != "" {
+		t.Errorf("a refused upload is remembered: %s", got)
+	}
+}
+
+// The text of a reported file can also stand in a field before it.
+func TestFileDoesNotHideTheAttackBesideIt(t *testing.T) {
+	alerts := core.NewAlertPipeline(zerolog.Nop(), 100)
+	s := startedShieldWithPipeline(t, alerts)
+	_ = s.HandleEvent(post("/profile", "multipart/form-data; boundary=xYx",
+		"--xYx\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\n' OR 1=1--\r\n--xYx\r\nContent-Disposition: form-data; name=\"f\"; filename=\"me.php\"\r\nContent-Type: image/png\r\n\r\nOR\r\n--xYx--\r\n"))
+	for _, a := range alerts.GetAlerts(core.SeverityInfo, 20) {
+		if a.Type == "injection_detected" {
+			return
+		}
+	}
+	t.Error("no alert about the attack in the field")
+}

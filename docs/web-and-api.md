@@ -59,7 +59,7 @@ web_door:
 
 - `path` is one page, or a folder that ends in `/*`. `/*` is everything. Letter size does not matter, and a page also covers what follows after it: `/login` counts for `/Login`, `/login/`, `/login/x` and `/login.json`, but not for `/logins`. An address that two programs may read differently, such as `/a/..%2fb`, counts as every path. A page that `X-Original-URL` or `X-Rewrite-URL` names is compared too, because some programs open that one.
 - Blocks and exceptions have no host name. **They count for all sites of this server.**
-- `rules` takes names and groups as the alerts show them, or `all`. `web_shell_command` is a system command sent to a script, or a script that somebody just uploaded and now opens. A group and `all` refuse only HIGH and CRITICAL findings. A MEDIUM finding is refused only when its own name stands there. LOW is never refused.
+- `rules` takes names and groups as the alerts show them, or `all`. `web_shell_command` is a system command sent to a script, or a script that the same address just uploaded and now opens. One word alone, such as `?c=hostname`, is only MEDIUM, because it can be the column to sort by. A group and `all` refuse only HIGH and CRITICAL findings. A MEDIUM finding is refused only when its own name stands there. LOW is never refused.
 - The web server must be in `trusted_proxies`. Anybody else gets no decision. Keep the door on the computer itself or in your own network; it has no TLS and no password.
 - A refused visitor sees only a number. Find it with `1sec events search --text <number>`. The alert carries the same number as `request_id`.
 - A wrong name stops the start. `1sec config --validate` finds it before.
@@ -341,7 +341,7 @@ export ONESEC_API_TEST_OTHER_TOKEN=...    # of the second one
 - It sends GET, or HEAD where the file has nothing else. It never writes and never sends an attack. There is no option for that.
 - It asks only the address behind `--url`. It follows no redirect, ignores the servers in the file and uses no proxy. Put a start path such as `/v1` behind the address yourself.
 - It sends one request at a time, 2 in a second (`--rate`), at most 500 (`--max-requests`) in 10 minutes (`--max-time`). It stops when the server answers 429. Each request names itself as `1sec-api-test`.
-- A GET can change something in a badly made application. Routes with a name such as `logout`, `delete` or `start` are not asked. Leave others out with `--skip /reports/*`.
+- A GET can change something in a badly made application. Routes with a word such as `logout`, `delete`, `create` or `start` in their name are not asked, also when it is written as in `/deleteUser`. In `/deleteuser` the word is not seen. Leave others out with `--skip /reports/*`.
 - Parameters get their value from `--value` or `--record`, or else from an `example`, a `default` or a list in the file.
 - A route is protected when the file says so with `security`. Routes with `security: []` are public on purpose. About routes without a word 1-SEC cannot judge; see `1sec api check`.
 - A token goes into the place that the file names: a bearer token, a key in a head line, cookie or query, or `user:password` for Basic. Tokens are never shown. Over `http://` they are sent only to this computer and to private addresses.

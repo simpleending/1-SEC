@@ -18,8 +18,9 @@ func (s *Shield) JudgeWeb(event *core.SecurityEvent, found func(core.WebFinding)
 			found(core.WebFinding{Rule: d.PatternName, Group: d.Category, Severity: d.Severity, Field: f.field})
 		}
 	})
-	if severity, _, _, ok := s.scriptCall(event); ok {
-		found(core.WebFinding{Rule: shellRule, Group: shellRule, Severity: severity})
+	// One upload must not close a page of the same name for everybody else.
+	if call, ok := s.scriptCall(event); ok && !call.stranger {
+		found(core.WebFinding{Rule: shellRule, Group: shellRule, Severity: call.severity})
 	}
 	// "Unavailable" is a file in a form. Its name and its bytes were searched with
 	// the whole body, so an ordinary upload is nothing to be unsure about.
@@ -48,7 +49,7 @@ func withDoorFindings(event *core.SecurityEvent, found []finding) []finding {
 	return found
 }
 
-func (s *Shield) WebRules() []string { return append(s.ruleNames(), shellRule) }
+func (s *Shield) WebRules() []string { return s.ruleNames() }
 
 // doorAnswer tells the reader of an alert what happened to the request.
 func doorAnswer(event *core.SecurityEvent) string {

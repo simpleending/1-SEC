@@ -506,6 +506,8 @@ func (r *remote) refusal(res *http.Response, modern bool) error {
 // renew begins a new session after the server has forgotten the old one, for
 // example after its restart. The client does not notice it.
 func (r *remote) renew(ctx context.Context, old string) error {
+	ctx, cancel := context.WithTimeout(ctx, noticeWait) // others wait for the same lock
+	defer cancel()
 	r.renewing.Lock()
 	defer r.renewing.Unlock()
 	r.mu.Lock()
@@ -557,7 +559,7 @@ func (r *remote) renew(ctx context.Context, old string) error {
 func (r *remote) listen() {
 	session := r.sessionNow()
 	s := stream{r: r, alive: func() {}}
-	for tries := 0; tries <= maxResumes && r.ctx.Err() == nil && session == r.sessionNow(); {
+	for tries := 0; r.ctx.Err() == nil && session == r.sessionNow(); {
 		before, began := s.count, time.Now()
 		res, err := r.get(r.ctx, s.last)
 		if err == nil {
@@ -574,7 +576,11 @@ func (r *remote) listen() {
 		if tries++; s.count > before || time.Since(began) > time.Minute {
 			tries = 1
 		}
-		if !pause(r.ctx, s.wait(tries)) {
+		wait := s.wait(tries)
+		if tries > maxResumes {
+			wait = time.Minute // it is away for longer, so ask less often
+		}
+		if !pause(r.ctx, wait) {
 			return
 		}
 	}

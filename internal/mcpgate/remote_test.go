@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -314,5 +315,61 @@ func TestRemoteAddress(t *testing.T) {
 	}
 	if code, err := Run(context.Background(), Options{Name: "x", URL: "http://mcp.example.com", Folder: t.TempDir(), In: strings.NewReader(""), Out: io.Discard, Problems: io.Discard}); code != 1 || err == nil {
 		t.Errorf("%d %v", code, err)
+	}
+}
+
+type answers func(*http.Request) (*http.Response, error)
+
+func (a answers) RoundTrip(r *http.Request) (*http.Response, error) { return a(r) }
+
+func remoteWith(t *testing.T, ctx context.Context, answer answers) *remote {
+	t.Helper()
+	r, err := newRemote(ctx, &gateway{Options: Options{URL: "https://mcp.example.com/mcp", Problems: io.Discard}, told: map[string]bool{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.client.Transport = answer
+	return r
+}
+
+func TestRemoteRenewalEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := remoteWith(t, t.Context(), func(r *http.Request) (*http.Response, error) { // takes the connection and never answers
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		})
+		r.hello = json.RawMessage(hello)
+		if err := r.renew(t.Context(), ""); err == nil {
+			t.Error("no error")
+		}
+	})
+}
+
+func TestRemoteListensAgainAfterALongBreak(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, stop := context.WithCancel(t.Context())
+		asked := 0
+		r := remoteWith(t, ctx, func(*http.Request) (*http.Response, error) { asked++; return nil, io.ErrUnexpectedEOF })
+		go r.listen()
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		if asked < 50 || asked > 70 {
+			t.Errorf("asked %d times in an hour", asked)
+		}
+		stop()
+		synctest.Wait()
+	})
+}
+
+func TestReportHidesAKeyInThePath(t *testing.T) {
+	for address, want := range map[string]string{
+		"https://mcp.example.com/s/Zk3vQ9xTb7LmN2pRw8Yd/mcp?key=private":   "https://mcp.example.com/s/***/mcp",
+		"https://mcp.example.com/3f2a91bc-77de-4c1a-9b0e-5d6f7a8b9c0d/mcp": "https://mcp.example.com/***/mcp",
+		"https://mcp.example.com/my-company-tools-v2-production/mcp":       "https://mcp.example.com/my-company-tools-v2-production/mcp",
+	} {
+		g := &gateway{Options: Options{URL: address}}
+		if got := g.report(json.RawMessage(`{"name":"read"}`), "read", "", "")["mcp_server_url"]; got != want {
+			t.Errorf("%s: %v", address, got)
+		}
 	}
 }

@@ -136,11 +136,12 @@ func (f *Firewall) askBeforeReply(ctx context.Context, r CheckRequest, reply *Ch
 	defer cancel()
 	type open struct {
 		q       modelQuestion
-		answer  <-chan string
+		answer  string
 		at      int
 		earlier bool
 	}
 	var waiting []open
+	answers := make(chan modelAnswer)
 	asked, missing := 0, false
 	places := map[int][]core.SensitiveMatch{} // by message
 	// note is true when the answer refuses the text.
@@ -187,28 +188,32 @@ func (f *Firewall) askBeforeReply(ctx context.Context, r CheckRequest, reply *Ch
 				missing = true
 				continue
 			}
-			answer := f.askWaiting(ctx, event, q)
-			if answer == nil {
+			if !f.askWaiting(ctx, event, q, len(waiting), answers) {
 				missing = true
 				continue
 			}
-			waiting = append(waiting, open{q, answer, at, earlier})
+			waiting = append(waiting, open{q: q, at: at, earlier: earlier})
 		}
 		if fresh {
 			asked++
 		}
 	}
-	for _, w := range waiting {
+	// A slow question must not hide the refusal of another one, so the answers are
+	// taken as they come. What is known then counts in the order of the questions.
+	for left, refused := len(waiting), false; left > 0 && !refused; left-- {
 		select {
-		case answer, ok := <-w.answer:
-			if !ok {
-				missing = true
-			} else if note(w.q, answer, w.at, w.earlier) {
-				refusedNow(errRefused)
-				return
-			}
+		case a := <-answers:
+			waiting[a.question].answer = a.text
+			missing = missing || !a.given
+			refused = waiting[a.question].q.refuses(a.text)
 		case <-ctx.Done():
-			missing = true
+			missing, left = true, 1
+		}
+	}
+	for _, w := range waiting {
+		if note(w.q, w.answer, w.at, w.earlier) {
+			refusedNow(errRefused)
+			return
 		}
 	}
 	f.maskPersonal(r, reply, places)
@@ -226,37 +231,43 @@ func (f *Firewall) askBeforeReply(ctx context.Context, r CheckRequest, reply *Ch
 // cause, one alert.
 var errRefused = errors.New("refused")
 
-// askWaiting starts one question. The channel closes without an answer when the
-// model gives none, and is nil when there is no room for the question. An answer
+// modelAnswer is what the model says to one of the questions of a request.
+type modelAnswer struct {
+	question int
+	text     string
+	given    bool // false when the model gave no usable answer
+}
+
+func (q modelQuestion) refuses(answer string) bool {
+	return answer != "" && slices.ContainsFunc(q.findings(answer), func(found Finding) bool { return found.Action == actionBlock })
+}
+
+// askWaiting starts one question, and sends its answer with the number of the
+// question. It gives false when there is no room for the question. An answer
 // that comes too late is kept and raises its alert.
-func (f *Firewall) askWaiting(ctx context.Context, event *core.SecurityEvent, q modelQuestion) <-chan string {
+func (f *Firewall) askWaiting(ctx context.Context, event *core.SecurityEvent, q modelQuestion, number int, answers chan<- modelAnswer) bool {
 	s := f.second
 	select {
 	case s.awaited <- struct{}{}:
 	default:
 		f.skipped("too_many_waiting")
-		return nil
+		return false
 	}
 	if !s.admit(sessionKey(event)) {
 		<-s.awaited
 		f.skipped("limit_per_hour")
-		return nil
+		return false
 	}
-	answers := make(chan string)
 	go func() {
 		defer func() { <-s.awaited }()
-		defer close(answers)
 		answer, ok := f.putQuestion(s, q)
-		if !ok {
-			return
-		}
 		select {
-		case answers <- answer:
+		case answers <- modelAnswer{number, answer, ok}:
 		case <-ctx.Done():
 			if answer != "" && context.Cause(ctx) != errRefused {
 				q.tell(event, answer, false)
 			}
 		}
 	}()
-	return answers
+	return true
 }

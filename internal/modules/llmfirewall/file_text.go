@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"html"
 	"io"
+	"net/http"
 	"regexp"
 	"slices"
 	"strconv"
@@ -29,7 +30,7 @@ const (
 )
 
 // fileText returns the text of a file. It is not whole when a limit was met or
-// when a part cannot be read.
+// when a part cannot be read. A picture is whole: its words are never read.
 func fileText(data []byte) (text string, whole bool) {
 	switch {
 	case isPDF(data):
@@ -38,8 +39,30 @@ func fileText(data []byte) (text string, whole bool) {
 		return officeFileText(data)
 	case utf8.Valid(data) && bytes.IndexByte(data, 0) < 0: // notes, tables and web pages
 		return strings.ToValidUTF8(string(data[:min(len(data), fileTextMost)]), ""), len(data) <= fileTextMost
+	case bytes.HasPrefix(data, []byte("\xff\xfe")):
+		return utf16Text(data[2:], binary.LittleEndian)
+	case bytes.HasPrefix(data, []byte("\xfe\xff")):
+		return utf16Text(data[2:], binary.BigEndian)
+	case bytes.IndexByte(data, 0) < 0: // an older encoding; the letters a to z are the same in nearly all of them
+		letters := make([]rune, min(len(data), fileTextMost))
+		for i := range letters {
+			letters[i] = rune(data[i])
+		}
+		return string(letters), len(data) <= fileTextMost
 	}
-	return "", true
+	return "", isPicture(data)
+}
+
+func utf16Text(data []byte, order binary.ByteOrder) (string, bool) {
+	text := decodeUTF16(data[:min(len(data), fileTextMost)], order)
+	return text, len(data) <= fileTextMost && !strings.Contains(text, "\x00")
+}
+
+func isPicture(data []byte) bool {
+	if strings.HasPrefix(http.DetectContentType(data), "image/") || bytes.HasPrefix(data, []byte("II*\x00")) || bytes.HasPrefix(data, []byte("MM\x00*")) {
+		return true
+	}
+	return len(data) >= 12 && string(data[4:8]) == "ftyp" && slices.Contains([]string{"heic", "heix", "mif1", "msf1", "avif"}, string(data[8:12])) // from a phone
 }
 
 // Readers accept some bytes before the header.
@@ -618,18 +641,22 @@ func xmlText(raw []byte, all bool) string {
 			break
 		}
 		raw = after
-		name := string(tag[:min(len(tag), 40)])
-		if i := strings.IndexAny(name, " \t\r\n"); i >= 0 {
+		name := tag
+		if i := bytes.IndexAny(name, " \t\r\n"); i >= 0 {
 			name = name[:i]
 		}
-		switch strings.TrimSuffix(name, "/") {
-		case "w:t", "a:t", "t":
-			inside = all || !bytes.HasSuffix(tag, []byte("/"))
-		case "/w:t", "/a:t", "/t":
-			inside = all
-		case "/w:p", "/a:p", "/si", "/c", "/text:p", "/text:h", "w:br", "a:br", "text:line-break":
+		name, closing := bytes.CutPrefix(bytes.TrimSuffix(name, []byte("/")), []byte("/"))
+		// w:t, a:t or x:t: each file may choose what stands before the colon.
+		switch string(name[bytes.LastIndexByte(name, ':')+1:]) {
+		case "t":
+			inside = all || !closing && !bytes.HasSuffix(tag, []byte("/"))
+		case "p", "si", "c", "h":
+			if closing {
+				b.WriteByte('\n')
+			}
+		case "br", "line-break":
 			b.WriteByte('\n')
-		case "w:tab", "text:tab", "text:s":
+		case "tab", "s":
 			b.WriteByte(' ')
 		}
 	}

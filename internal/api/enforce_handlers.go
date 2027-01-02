@@ -356,7 +356,9 @@ func (s *Server) handleEnforceRollback(w http.ResponseWriter, r *http.Request) {
 
 // returnMail puts a mail back that the action move_mail put aside.
 func (s *Server) returnMail(w http.ResponseWriter, r *http.Request, id string) {
-	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	const wait = 60 * time.Second
+	s.allowSlowAnswer(w, wait)
+	ctx, cancel := context.WithTimeout(r.Context(), wait)
 	defer cancel()
 	err := core.ReturnMail(ctx, id)
 	s.logger.Warn().Str("mail", core.PlainText(id, 40)).Bool("failed", err != nil).Str("by", operatorDecisionActor(r)).Msg("a moved mail is taken back")

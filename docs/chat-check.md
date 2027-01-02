@@ -215,6 +215,7 @@ The kinds are `violence`, `self_harm`, `hate`, `sexual`, `minors`, `weapons` and
 
 - The built-in check comes first and works without the model. If it finds no reason to block, the chat waits for the model, at most `wait_ms`. A text that was asked about before needs no wait.
 - **Without an answer in time**, `if_no_answer` decides. The reply then has `"complete": false` and `"unchecked_reason": "no_model_answer"`. A choice in the request (`if_unchecked`) counts more. Such replies are counted in `replies_without_model`. An answer that comes too late still raises its alert and counts for the next turn.
+- The model is asked about at most 8 new texts for each request, the newest first. Answers are kept only in memory. So after a restart, a long chat can count as unanswered a few times, and with `if_no_answer: block` it is refused until the model has seen its older messages.
 - The hourly limit `second_opinion.max_per_hour` counts here too. Above it there is no answer, so raise it to what your chat needs.
 - Earlier questions of the same person in a conversation are judged as well. A refused question stays refused when a harmless one follows.
 - Answers of your assistant wait only with `wait_for_answers: true`. For a streamed answer through LiteLLM, set `streaming_buffer_until_moderated: true` there. The person then sees the answer only when it is complete, and this does not work together with masking.
@@ -294,7 +295,7 @@ LiteLLM also hands over files and pictures that stand in the request itself, as 
 
 Limits:
 
-- Words that are drawn in a picture or stand on a scanned page are not read. A PDF whose letters cannot be told, or a text over 256 KB, makes the reply incomplete, as any text that is too long.
+- Words that are drawn in a picture or stand on a scanned page are not read. A PDF whose letters cannot be told, or a text over 256 KB, makes the reply incomplete, as any text that is too long. So does a file that is neither text nor a picture, such as a recording or an archive.
 - LiteLLM asks 1-SEC only about requests that also hold text. A message with a picture alone never arrives here.
 - One request holds at most 20 files, and 24 MiB in all.
 - The own rules, limits for private data and the connected model do not read files.

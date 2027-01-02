@@ -43,8 +43,8 @@ func (s *Server) handleAsk(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// allowSlowAnswer gives a model on a small computer longer than the limits of
-// this server. The read deadline counts too: when it passes, the request is
+// allowSlowAnswer gives a model on a small computer, or a mail server, longer
+// than the limits of this server. The read deadline counts too: when it passes, the request is
 // cancelled.
 func (s *Server) allowSlowAnswer(w http.ResponseWriter, wait time.Duration) {
 	control, until := http.NewResponseController(w), time.Now().Add(wait+10*time.Second)

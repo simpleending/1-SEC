@@ -61,9 +61,7 @@ func (b liteLLMRequest) files() (files []llmfirewall.CheckFile, left int) {
 	}
 	for i, message := range slices.Backward(b.Structured) { // the newest first
 		var parts []chatPart
-		if json.Unmarshal(message.Content, &parts) != nil {
-			continue
-		}
+		_ = json.Unmarshal(message.Content, &parts) // one odd field hides no other file
 		for _, part := range parts {
 			var picture struct {
 				URL string `json:"url"`
