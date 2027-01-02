@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-Nothing yet.
+- New: `1sec ai connect ollama` and `1sec ai connect openrouter <model> --key-file <path>` connect a larger model for a [second opinion on chat messages](docs/local-advisory.md#ask-a-second-opinion-on-chat-messages) in one step. The command says what text goes where, asks for your yes and tries the model before it changes a setting. `1sec ai disconnect` takes it back.
+- `second_opinion.key_file`: the OpenRouter key of the second opinion can stand in a file, on every system. Before, only the systemd service on Linux could give it.
 
 ## v0.7.2
 

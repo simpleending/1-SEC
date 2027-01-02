@@ -28,6 +28,14 @@ var (
 	errKeyFileForm  = errors.New("this is no key of this provider")
 )
 
+func parseKeyFile(value any) (*providerKeyFile, error) {
+	path, ok := value.(string)
+	if !ok || !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return nil, errKeyFilePath
+	}
+	return &providerKeyFile{path: path}, nil
+}
+
 func (k providerKeyFile) read(ctx context.Context) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err

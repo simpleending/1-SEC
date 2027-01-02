@@ -59,8 +59,12 @@ func MessageReviewRoute(settings map[string]any) (route string, err error) {
 
 // NewMessageReviewer is nil without an error when nothing is configured.
 func NewMessageReviewer(settings map[string]any) (*MessageReviewer, error) {
-	return newMessageReviewer(settings, func(cfg OpenRouterAdvisoryConfig) *openRouterAdvisory {
-		source := separateExposureKey(systemdOpenRouterPurposeCredentialSource(messageReviewPurpose, false),
+	return newMessageReviewer(settings, func(cfg OpenRouterAdvisoryConfig, key *providerKeyFile) *openRouterAdvisory {
+		own := systemdOpenRouterPurposeCredentialSource(messageReviewPurpose, false)
+		if key != nil {
+			own = key.read
+		}
+		source := separateExposureKey(own,
 			systemdOpenRouterPurposeCredentialSource(DirectAdvisoryTriage, false),
 			systemdOpenRouterPurposeCredentialSource(DirectAdvisoryDeep, false),
 			systemdOpenRouterPurposeCredentialSource(exposurePurpose, false),
@@ -69,7 +73,7 @@ func NewMessageReviewer(settings map[string]any) (*MessageReviewer, error) {
 	})
 }
 
-func newMessageReviewer(settings map[string]any, open func(OpenRouterAdvisoryConfig) *openRouterAdvisory) (*MessageReviewer, error) {
+func newMessageReviewer(settings map[string]any, open func(OpenRouterAdvisoryConfig, *providerKeyFile) *openRouterAdvisory) (*MessageReviewer, error) {
 	raw, found := settings["second_opinion"]
 	if !found {
 		return nil, nil
@@ -79,8 +83,17 @@ func newMessageReviewer(settings map[string]any, open func(OpenRouterAdvisoryCon
 		return nil, errMessageReview
 	}
 	provider := make(map[string]any, 1)
+	var key *providerKeyFile
 	for name, value := range block {
-		if name != "confirm_message_text_shared" && name != "max_per_hour" {
+		switch name {
+		case "confirm_message_text_shared", "max_per_hour":
+		case "key_file":
+			var err error
+			if key, err = parseKeyFile(value); err != nil {
+				return nil, err
+			}
+			key.valid = openRouterKeyShape.Match
+		default:
 			provider[name] = value
 		}
 	}
@@ -100,7 +113,7 @@ func newMessageReviewer(settings map[string]any, open func(OpenRouterAdvisoryCon
 		}
 		r := &MessageReviewer{route: "openrouter"}
 		if open != nil {
-			router := open(cfg)
+			router := open(cfg, key)
 			r.ask = func(ctx context.Context, data []byte, q messageQuestion) (string, string) {
 				verdict, status := router.reviewBounded(ctx, func() ([]byte, bool) {
 					return routerBoundedBody(cfg, data, q.prompt, q.schema), true
@@ -121,6 +134,9 @@ func newMessageReviewer(settings map[string]any, open func(OpenRouterAdvisoryCon
 	}
 	if !capability.selected() {
 		return nil, errMessageReview
+	}
+	if key != nil {
+		return nil, errKeyFileRoute
 	}
 	local := newLocalAdvisory(cfg)
 	local.client.Timeout = messageReviewTimeout

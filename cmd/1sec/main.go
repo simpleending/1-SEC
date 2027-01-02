@@ -151,6 +151,8 @@ func main() {
 		cmdRestore(args)
 	case "isolate":
 		cmdIsolate(args)
+	case "ai":
+		cmdAI(args)
 	case "usb":
 		cmdUSB(args)
 	case "devices":

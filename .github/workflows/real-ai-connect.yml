@@ -1,0 +1,75 @@
+# `1sec ai connect ollama` with a small free model on a throwaway runner.
+# Nothing leaves the runner.
+name: Real model connection
+
+on:
+  push:
+    branches: ["feat/v*", "test/chat073"]
+    paths:
+      - "internal/modules/aiengine/**"
+      - "internal/modules/llmfirewall/**"
+      - "internal/chatreader/**"
+      - "cmd/1sec/cmd_ai.go"
+      - ".github/workflows/real-ai-connect.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-ai-connect-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  connect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build the command
+        run: go build -o 1sec ./cmd/1sec
+      - name: Ollama 0.40.26 with the Granite 4 3B model (Apache 2.0)
+        env:
+          MODEL: granite4:3b
+          MODEL_BLOB: 6c02683809a8dc4eb05c78d44bc63bcd707703b078998fa58829c858ab337bb0
+        run: |
+          bash tests/real/get.sh https://github.com/ollama/ollama/releases/download/v0.40.26/ollama-linux-amd64.tar.zst \
+            af4d3fd9162092b20626fcf1c28903d45fffe4b32a58a10343121467122a802d "$RUNNER_TEMP/ollama.tar.zst"
+          mkdir -p "$HOME/ollama"
+          tar --zstd -xf "$RUNNER_TEMP/ollama.tar.zst" -C "$HOME/ollama" --exclude='lib/ollama/cuda*' --exclude='lib/ollama/mlx*'
+          rm "$RUNNER_TEMP/ollama.tar.zst"
+          "$HOME/ollama/bin/ollama" serve > "$RUNNER_TEMP/ollama.log" 2>&1 &
+          for _ in $(seq 30); do curl -fsS http://127.0.0.1:11434/api/version && break; sleep 1; done
+          "$HOME/ollama/bin/ollama" pull "$MODEL"
+          echo "$MODEL_BLOB  $HOME/.ollama/models/blobs/sha256-$MODEL_BLOB" | sha256sum -c -
+      - name: Connect, look, disconnect
+        run: |
+          cp configs/default.yaml settings.yaml
+          ! ./1sec ai connect ollama --config settings.yaml
+          cmp configs/default.yaml settings.yaml
+          ./1sec ai connect ollama --config settings.yaml --yes
+          ./1sec ai --config settings.yaml | grep "Ollama"
+          ./1sec config --validate --explain-ai --config settings.yaml | grep "Second opinion"
+          ./1sec ai disconnect --config settings.yaml
+          ! grep second_opinion settings.yaml
+      - name: What the model server said
+        if: failure()
+        run: tail -n 60 "$RUNNER_TEMP/ollama.log"
+
+  units:
+    if: github.ref == 'refs/heads/test/chat073'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go vet ./internal/chatreader/... ./internal/modules/llmfirewall ./internal/modules/aiengine ./cmd/1sec
+      - run: go test ./internal/chatreader/... ./internal/modules/llmfirewall ./internal/modules/aiengine ./cmd/1sec

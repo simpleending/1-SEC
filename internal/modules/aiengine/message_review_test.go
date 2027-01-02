@@ -6,6 +6,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +27,7 @@ func messageReviewSettings(change func(map[string]any)) map[string]any {
 
 func TestMessageReviewSettings(t *testing.T) {
 	llama := map[string]any{"endpoint": "http://127.0.0.1:9931", "model": "fixture"}
+	keyPath := filepath.Join(t.TempDir(), "chat.key")
 	for name, tc := range map[string]struct {
 		settings map[string]any
 		route    string
@@ -57,7 +59,13 @@ func TestMessageReviewSettings(t *testing.T) {
 		"cap below one question": {settings: messageReviewSettings(func(b map[string]any) {
 			b["openrouter"].(map[string]any)["prompt_micros_per_million"] = 50_000
 		}), bad: true},
-		"no block": {settings: map[string]any{"second_opinion": true}, bad: true},
+		"no block":                  {settings: map[string]any{"second_opinion": true}, bad: true},
+		"key in a file":             {settings: messageReviewSettings(func(b map[string]any) { b["key_file"] = keyPath }), route: "openrouter"},
+		"key file without a folder": {settings: messageReviewSettings(func(b map[string]any) { b["key_file"] = "chat.key" }), bad: true},
+		"key file for a local model": {settings: messageReviewSettings(func(b map[string]any) {
+			delete(b, "openrouter")
+			b["llama_cpp"], b["key_file"] = llama, keyPath
+		}), bad: true},
 	} {
 		route, err := MessageReviewRoute(tc.settings)
 		if route != tc.route || (err != nil) != tc.bad {
@@ -98,7 +106,7 @@ func TestMessageReviewOverOpenRouter(t *testing.T) {
 		return nil, io.EOF
 	})
 	source := func(context.Context) ([]byte, error) { return []byte("sk-or-v1-fictional-offline-only"), nil }
-	open := func(cfg OpenRouterAdvisoryConfig) *openRouterAdvisory {
+	open := func(cfg OpenRouterAdvisoryConfig, _ *providerKeyFile) *openRouterAdvisory {
 		return newOpenRouterAdvisory(cfg, source, &http.Client{Transport: transport}, time.Now)
 	}
 	r, err := newMessageReviewer(messageReviewSettings(nil), open)

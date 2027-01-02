@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -187,11 +186,10 @@ func newAlertExplainer(settings map[string]any, secrets []string, b exposureBind
 			}
 			x.wait = time.Duration(seconds) * time.Second
 		case "key_file":
-			path, ok := value.(string)
-			if !ok || !filepath.IsAbs(path) || filepath.Clean(path) != path {
-				return nil, errKeyFilePath
+			var err error
+			if x.key, err = parseKeyFile(value); err != nil {
+				return nil, err
 			}
-			x.key = &providerKeyFile{path: path}
 		case "openrouter", "direct", "llama_cpp", "ollama", "lm_studio", "mlx_lm":
 			connection[name] = value
 		default:

@@ -174,8 +174,29 @@ Before you turn it on, know what it does:
 - **It can be wrong.** A message can also try to talk the model round. The
   built-in checks do not depend on it.
 
-Choose one connection in the `llm_firewall` settings. Use the
-[runtime selectors](#runtime-selectors) above for a model on the same machine:
+One command connects a model. It says what text goes where, asks for your yes, tries
+the model with two made-up sentences, and only then writes the setting:
+
+```sh
+1sec ai connect ollama qwen3:8b
+1sec ai connect openrouter maker/model --key-file /etc/1sec/chat.key
+```
+
+- **ollama** is a model on this computer, so the text stays there. Without a name it
+  takes the only model you have, or lists them. A name that ends in `latest` is
+  refused, because another model can take it later. The command says how to give the
+  model a fixed name.
+- **openrouter** is a service on the Internet. The text goes to OpenRouter and to one
+  provider, by default the cheapest one that OpenRouter lists as keeping no text, and
+  each question costs money. With your yes you confirm that the key or the account
+  allows [only such providers](openrouter-systemd.md). The key needs its own spending limit that does not reset. Put it
+  [into a file](#keep-the-key-of-a-cloud-model-in-a-file), never into the command.
+- A model that gives a wrong answer to one of the two sentences is not connected.
+- Restart 1-SEC afterwards. `1sec ai` shows what is connected, and
+  `1sec ai disconnect` takes it back.
+
+The command writes these `llm_firewall` settings. For another program than Ollama, write
+them yourself with the [runtime selectors](#runtime-selectors) above:
 
 ```yaml
 modules:
@@ -191,8 +212,8 @@ modules:
           confirm_isolated_runtime: true
 ```
 
-To use a hosted model instead, replace the `ollama` block with an `openrouter`
-block. See [the OpenRouter guide](openrouter-systemd.md#use-openrouter-for-a-second-opinion)
+For a hosted model, an `openrouter` block takes the place of the `ollama` block, and
+`key_file` names the file with the key. See [the OpenRouter guide](openrouter-systemd.md#use-openrouter-for-a-second-opinion)
 for its settings and its separate key. Direct provider keys are not supported
 for this purpose.
 
@@ -318,8 +339,9 @@ docker run -v /srv/1sec/model.key:/run/secrets/model_key:ro ...
 - `openrouter` also needs the nine values from a settings session, which runs only on
   Linux with systemd. On other systems `direct` is the simple way.
 - On macOS, 1-SEC reads the owner and mode of the file, not its access list (`ls -le`).
-- This works for `alerts explain`, `incidents explain` and `ask`. The other uses of a
-  cloud model still need the systemd service on Linux.
+- This works for `alerts explain`, `incidents explain`, `ask` and the
+  [second opinion](#ask-a-second-opinion-on-chat-messages). The other uses of a cloud
+  model still need the systemd service on Linux.
 - Tried on Linux, macOS, Windows and in Docker with a server that stands in for the
   provider, not with a real account.
 

@@ -212,6 +212,12 @@ is a separate purpose. Unlike the advisories above, it sends the text of unclear
 chat messages to OpenRouter and to the provider that you choose. Its answer can
 raise a medium warning that never blocks.
 
+The short way, on every system, is a key in a file and one command:
+`1sec ai connect openrouter maker/model --key-file /etc/1sec/chat.key`. It looks up the
+provider and the prices itself. See
+[the guide](local-advisory.md#ask-a-second-opinion-on-chat-messages). To keep the key in
+the systemd service on Linux instead:
+
 1. Create another dedicated, capped, non-resetting key with the reviewed
    ZDR-only policy. Provision it as in step 1 with the credential name
    `openrouter-message-review`. A key that another purpose uses is refused.
