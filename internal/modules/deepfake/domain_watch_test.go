@@ -1,12 +1,14 @@
 package deepfake
 
 import (
+	"bytes"
 	"context"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
 	"github.com/rs/zerolog"
@@ -16,6 +18,7 @@ import (
 type names struct {
 	txt, mx map[string]string
 	broken  string
+	stuck   bool // no answer before the time is over
 }
 
 func (n *names) ask(list map[string]string, name string) (string, error) {
@@ -29,7 +32,11 @@ func (n *names) ask(list map[string]string, name string) (string, error) {
 	return "", &net.DNSError{Err: "no such host", Name: name, IsNotFound: true}
 }
 
-func (n *names) LookupTXT(_ context.Context, name string) ([]string, error) {
+func (n *names) LookupTXT(ctx context.Context, name string) ([]string, error) {
+	if n.stuck {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	value, err := n.ask(n.txt, name)
 	if err != nil {
 		return nil, err
@@ -111,6 +118,40 @@ func TestOwnDomainIsWatched(t *testing.T) {
 		t.Fatal(err)
 	}
 	look(start(), "a broken file starts anew")
+}
+
+// A look without an end must be told, and must not start anew each hour.
+func TestSlowLookWaitsADay(t *testing.T) {
+	var log bytes.Buffer
+	s := New()
+	s.domainCheck = NewDomainSpoofChecker(nil)
+	s.logger = zerolog.New(&log)
+	w, err := newDomainWatch([]string{"harborline.example"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.dns, w.limit, s.domains = &names{stuck: true}, 20*time.Millisecond, w
+	now := time.Now()
+	if !w.due("harborline.example", now) {
+		t.Error("the first look does not start")
+	}
+	s.lookAtDomain(t.Context(), "harborline.example", 0)
+	if !strings.Contains(log.String(), `"level":"warn"`) || !strings.Contains(log.String(), "took too long") {
+		t.Errorf("the log says %q", log.String())
+	}
+	if w.known["harborline.example"] != nil {
+		t.Error("half a look was kept")
+	}
+	if w.due("harborline.example", now.Add(time.Hour)) || !w.due("harborline.example", now.Add(25*time.Hour)) {
+		t.Error("the next look is not a day later")
+	}
+	// The end of the engine is no slow DNS server.
+	log.Reset()
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+	if s.lookAtDomain(stopped, "harborline.example", 0); log.Len() > 0 {
+		t.Errorf("the log says %q", log.String())
+	}
 }
 
 func TestWatchedDomainSettings(t *testing.T) {

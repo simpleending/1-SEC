@@ -238,6 +238,20 @@ func TestOfficePoller(t *testing.T) {
 	if users, state := readOffice(c); strings.Join(users, " ") != "c@corp.example" || state != "current" {
 		t.Fatal(users, state)
 	}
+	// A record without its name does not hide the next one.
+	nameless := func(by string) string {
+		var r map[string]any
+		if err := json.Unmarshal([]byte(rule(by)), &r); err != nil {
+			t.Fatal(err)
+		}
+		delete(r, "Id")
+		data, _ := json.Marshal(r)
+		return string(data)
+	}
+	f.add("four", nameless("d@corp.example"), nameless("e@corp.example"), nameless("e@corp.example"))
+	if users, state := readOffice(c); strings.Join(users, " ") != "d@corp.example e@corp.example" || state != "current" {
+		t.Fatal(users, state)
+	}
 	// Away for three days: one span after the other, and nothing twice.
 	c.state.Cursor = time.Now().Add(-72 * time.Hour)
 	states := ""

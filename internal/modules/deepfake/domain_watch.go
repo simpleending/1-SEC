@@ -44,10 +44,28 @@ type domainWatch struct {
 	file  string // empty: in memory only
 	dns   maildomain.Resolver
 	known map[string]*watchedDomain
+	tried map[string]time.Time // the last look that was begun
+	limit time.Duration        // for one look
+}
+
+// due is true a day after the last look, also when that one came to no end.
+func (w *domainWatch) due(name string, now time.Time) bool {
+	last := w.tried[name]
+	if k := w.known[name]; k != nil && k.Looked.After(last) {
+		last = k.Looked
+	}
+	return now.Sub(last).Abs() >= domainLookEvery
+}
+
+// unfinished writes down why a look gave no result.
+func (s *Shield) unfinished(ctx context.Context, name string) {
+	if ctx.Err() == nil { // the engine is not stopping
+		s.logger.Warn().Str("domain", name).Dur("limit", s.domains.limit).Msg("the look at this mail domain took too long, because the DNS server answers slowly; nothing was compared, and the next try is in a day")
+	}
 }
 
 func newDomainWatch(names []string, dataDir string) (*domainWatch, error) {
-	w := &domainWatch{names: names, dns: net.DefaultResolver, known: map[string]*watchedDomain{}}
+	w := &domainWatch{names: names, dns: net.DefaultResolver, known: map[string]*watchedDomain{}, tried: map[string]time.Time{}, limit: domainLookTime}
 	if info, err := os.Stat(dataDir); dataDir == "" || err != nil || !info.IsDir() {
 		return w, nil // as in a test
 	}
@@ -96,7 +114,7 @@ func (s *Shield) watchDomains(ctx context.Context) {
 		case <-time.After(wait):
 		}
 		for _, name := range s.domains.names {
-			if k := s.domains.known[name]; k == nil || time.Since(k.Looked).Abs() >= domainLookEvery {
+			if s.domains.due(name, time.Now()) {
 				s.lookAtDomain(ctx, name, domainLookWait)
 			}
 		}
@@ -107,11 +125,13 @@ func (s *Shield) watchDomains(ctx context.Context) {
 // lookAtDomain makes one look and tells what changed.
 func (s *Shield) lookAtDomain(parent context.Context, name string, confirm time.Duration) {
 	w := s.domains
-	ctx, cancel := context.WithTimeout(parent, domainLookTime)
+	w.tried[name] = time.Now()
+	ctx, cancel := context.WithTimeout(parent, w.limit)
 	defer cancel()
 	options := maildomain.Options{Allow: slices.Concat(s.mail.own, s.domainCheck.trustedDomains, w.names), Slow: true}
 	report := maildomain.Check(ctx, w.dns, name, options)
 	if ctx.Err() != nil {
+		s.unfinished(parent, name)
 		return // half a look says nothing
 	}
 	now := time.Now()
@@ -132,11 +152,12 @@ func (s *Shield) lookAtDomain(parent context.Context, name string, confirm time.
 			return
 		case <-time.After(confirm):
 		}
-		ctx, cancel := context.WithTimeout(parent, domainLookTime)
+		ctx, cancel := context.WithTimeout(parent, w.limit)
 		defer cancel()
 		options.SkipLookAlikes = true
 		again := maildomain.Check(ctx, w.dns, name, options)
 		if ctx.Err() != nil {
+			s.unfinished(parent, name)
 			return
 		}
 		strength = again.Strengths()

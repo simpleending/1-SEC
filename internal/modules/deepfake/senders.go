@@ -205,7 +205,8 @@ func (s *Shield) checkOwnDomain(event *core.SecurityEvent, headers, text string)
 	}
 	source := firstOf(r.mailFrom, event.SourceIP)
 	wants := valuable.MatchString(text) || asksForSecretData(text)
-	if list := provenList(headers, r); list != "" && !wants {
+	list := provenList(headers, r)
+	if list != "" && !wants {
 		// Lists change a message and send it on in the writer's name.
 		if s.firstToday("list", list) {
 			s.raiseAlert(event, core.SeverityInfo, "Own Domain Through A Mailing List",
@@ -218,17 +219,21 @@ func (s *Shield) checkOwnDomain(event *core.SecurityEvent, headers, text string)
 	if r.strict {
 		rule = "The domain's own rule says that all its mail passes this check."
 	}
-	if wants || r.strict && r.arc != "pass" {
+	// Without a strict rule, and behind a list or a forwarder that changed the
+	// message, an honest one can fail too. Such a message never leaves the inbox.
+	proven := r.strict && r.arc != "pass"
+	if wants || proven {
 		severity = core.SeverityHigh
 	}
-	if !s.firstToday("own "+severity.String(), o.domain+" "+source) && !s.anotherToMove(event, severity) {
+	sure := proven && list == ""
+	if !s.firstToday("own "+severity.String(), o.domain+" "+source) && !(sure && s.anotherToMove(event)) {
 		return
 	}
 	from := ""
 	if source != "" {
 		from = fmt.Sprintf(" It came from %q.", source)
 	}
-	s.raiseFraud(event, true, severity, "Your Own Domain Was Used Without Proof",
+	s.raiseFraud(event, sure, severity, "Your Own Domain Was Used Without Proof",
 		fmt.Sprintf("A message says that it comes from %s, but your mail server could not confirm that %q sent it.%s %s Either somebody forged the address, or a service that sends mail for you is not set up yet. Ask the person, and do not follow the request before that. More messages from this source are not reported today. MITRE ATT&CK T1684.001, T1684.002.", shownSender(event), o.domain, from, rule),
 		"own_domain_forged")
 }
@@ -257,8 +262,8 @@ func provenList(headers string, r checkResults) string {
 // anotherToMove lets a later mail of the same campaign raise an alert too when
 // it can be put aside, because only an alert can do that. Twenty in an hour are
 // moved at most, so more alerts would help nobody.
-func (s *Shield) anotherToMove(event *core.SecurityEvent, severity core.Severity) bool {
-	if severity < core.SeverityHigh || !core.CanMoveMail(event) {
+func (s *Shield) anotherToMove(event *core.SecurityEvent) bool {
+	if !core.CanMoveMail(event) {
 		return false
 	}
 	s.toldMu.Lock()

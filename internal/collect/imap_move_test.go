@@ -35,6 +35,18 @@ type folderServer struct {
 	silent   bool // does not say where a copy went
 	lose     bool // says yes to a copy and cuts it
 	commands []string
+	// The next command that starts like this goes wrong: the connection ends after
+	// the work, or before it, or the server says no.
+	cut, drop, refuse string
+}
+
+// fails takes one fault away when the command meets it.
+func (s *folderServer) fails(fault *string, command string) bool {
+	if *fault == "" || !strings.HasPrefix(command, *fault) {
+		return false
+	}
+	*fault = ""
+	return true
 }
 
 var imapWords = regexp.MustCompile(`"([^"]*)"`)
@@ -100,7 +112,14 @@ func (s *folderServer) serve(conn net.Conn) {
 		s.mu.Lock()
 		s.commands = append(s.commands, command)
 		box := s.folders[open]
+		if s.fails(&s.drop, command) {
+			s.mu.Unlock()
+			return
+		}
+		cut := s.fails(&s.cut, command)
 		switch {
+		case s.fails(&s.refuse, command):
+			answer = "NO not now"
 		case command == "CAPABILITY":
 			say("* CAPABILITY IMAP4rev1 %s", s.offers)
 		case strings.HasPrefix(command, "LOGIN "), command == "LOGOUT", strings.HasPrefix(command, "SUBSCRIBE "):
@@ -170,6 +189,9 @@ func (s *folderServer) serve(conn net.Conn) {
 			answer = "BAD unknown"
 		}
 		s.mu.Unlock()
+		if cut {
+			return
+		}
 		say("%s %s", tag, answer)
 	}
 }
@@ -286,6 +308,102 @@ func TestNothingMovesWhenSomethingDoesNotFit(t *testing.T) {
 			t.Errorf("%s: no error", name)
 		} else if got := s.all("INBOX"); len(got) != 2 {
 			t.Errorf("%s: the inbox changed: %q", name, got)
+		}
+	}
+}
+
+// A lost connection hides what the server did. The note must survive it, and the
+// mail must never be in the inbox twice.
+func TestHalfMoves(t *testing.T) {
+	const notKnown, still = "not known whether the mail moved", "still in the mailbox"
+	for name, tc := range map[string]struct {
+		offers string
+		fault  func(*folderServer)
+		says   string // empty: nothing happened, and no note is left
+		left   int    // mails in the inbox after the attempt
+		undo   string // empty: the undo brings it back
+	}{
+		"MOVE was done, no answer":     {"MOVE UIDPLUS", func(s *folderServer) { s.cut = "UID MOVE" }, notKnown, 0, ""},
+		"MOVE was not done, no answer": {"MOVE UIDPLUS", func(s *folderServer) { s.drop = "UID MOVE" }, notKnown, 1, still},
+		"MOVE was refused":             {"MOVE UIDPLUS", func(s *folderServer) { s.refuse = "UID MOVE" }, "", 1, ""},
+		"COPY was done, no answer":     {"UIDPLUS", func(s *folderServer) { s.cut = "UID COPY" }, still, 1, still},
+		"COPY without a number":        {"UIDPLUS", func(s *folderServer) { s.silent = true }, still, 1, still},
+		"COPY was refused":             {"UIDPLUS", func(s *folderServer) { s.refuse = "UID COPY" }, "", 1, ""},
+		"the mark was made, no answer": {"UIDPLUS", func(s *folderServer) { s.cut = "UID STORE" }, still, 1, still},
+		"EXPUNGE was refused":          {"UIDPLUS", func(s *folderServer) { s.refuse = "UID EXPUNGE" }, still, 1, still},
+		"EXPUNGE was done, no answer":  {"UIDPLUS", func(s *folderServer) { s.cut = "UID EXPUNGE" }, notKnown, 0, ""},
+		"EXPUNGE not done, no answer":  {"UIDPLUS", func(s *folderServer) { s.drop = "UID EXPUNGE" }, notKnown, 1, still},
+		"lost before the first change": {"UIDPLUS", func(s *folderServer) { s.drop = "SELECT" }, "", 1, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := startFolderServer(t, tc.offers)
+			state := t.TempDir()
+			m := startMoving(t, s, state)
+			bad := testMail("bad")
+			place := placeOf(m.IMAPCollector, s.put("INBOX", bad), bad)
+			s.mu.Lock()
+			tc.fault(s)
+			s.mu.Unlock()
+			_, _, err := m.MoveMail(context.Background(), place)
+			if err == nil || !strings.Contains(err.Error(), tc.says) || tc.says == "" && strings.Contains(err.Error(), "not known") {
+				t.Fatalf("the history says %v", err)
+			}
+			if got := len(s.all("INBOX")); got != tc.left {
+				t.Fatalf("%d mails in the inbox", got)
+			}
+			id := core.MailIDPrefix + place.Key[:10]
+			if tc.says == "" {
+				if err := m.ReturnMail(context.Background(), id); !errors.Is(err, core.ErrNoSuchMail) {
+					t.Fatalf("a note is left: %v", err)
+				}
+				return
+			}
+			m = startMoving(t, s, state) // the note survives a restart
+			if _, _, err := m.MoveMail(context.Background(), place); err == nil || !strings.Contains(err.Error(), tc.says) {
+				t.Errorf("a second alert about the same mail: %v", err)
+			}
+			if err := m.ReturnMail(context.Background(), id); tc.undo == "" && err != nil || tc.undo != "" && (err == nil || !strings.Contains(err.Error(), tc.undo)) {
+				t.Errorf("the undo says %v", err)
+			}
+			if got := s.all("INBOX"); !slices.Equal(got, []string{bad}) {
+				t.Errorf("after the undo: %q", got)
+			}
+		})
+	}
+}
+
+func TestHalfReturn(t *testing.T) {
+	for _, offers := range []string{"MOVE UIDPLUS", "UIDPLUS"} {
+		for _, fault := range []func(*folderServer){
+			func(s *folderServer) {
+				s.cut = "UID" + map[bool]string{true: " MOVE", false: " COPY"}[strings.Contains(s.offers, "MOVE")]
+			},
+			func(s *folderServer) {
+				s.drop = "UID" + map[bool]string{true: " MOVE", false: " COPY"}[strings.Contains(s.offers, "MOVE")]
+			},
+		} {
+			s := startFolderServer(t, offers)
+			m := startMoving(t, s, t.TempDir())
+			bad := testMail("bad")
+			id, _, err := m.MoveMail(context.Background(), placeOf(m.IMAPCollector, s.put("INBOX", bad), bad))
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.mu.Lock()
+			fault(s)
+			s.mu.Unlock()
+			if err := m.ReturnMail(context.Background(), id); err == nil || !strings.Contains(err.Error(), "not known whether the mail is back") {
+				t.Errorf("%s: %v", offers, err)
+			}
+			if err := m.ReturnMail(context.Background(), id); err != nil {
+				t.Errorf("%s: the second try: %v", offers, err)
+			}
+			if got := s.all("INBOX"); !slices.Equal(got, []string{bad}) {
+				t.Errorf("%s: the inbox holds %q", offers, got)
+			}
+			if _, _, err := m.MoveMail(context.Background(), placeOf(m.IMAPCollector, 1, bad)); err == nil || !strings.Contains(err.Error(), "put this mail back") {
+				t.Errorf("%s: an alert after the undo: %v", offers, err)
+			}
 		}
 	}
 }

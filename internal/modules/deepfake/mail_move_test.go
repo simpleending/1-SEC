@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -80,12 +81,22 @@ func TestOnlySureFraudIsMoved(t *testing.T) {
 	}
 	// These give alerts, but an honest mail can look like this.
 	if got := movedOf(t, false, nil,
-		letter("Tom <tom@harborline.example>", failed, "Minutes", "Hello."),                                          // the domain has no rule
-		letter("PayPal <service@paypa1.example>", passes("paypa1.example"), "Your account", "Verify your password."), // a name that is not ours
+		letter("Tom <tom@harborline.example>", failed, "Minutes", "Hello."),                                           // the domain has no rule
+		letter("News <news@harborline.example>", failed, "Invoice", "Please settle the attached invoice."),            // HIGH, but perhaps a service that is not set up yet
+		letter("Tom <tom@harborline.example>", strict+"; arc=pass", "Invoice", "Please settle the attached invoice."), // a forwarder changed it
+		letter("Tom <tom@harborline.example>", strings.Replace(strict, "spf=fail smtp.mailfrom=bulk.elsewhere.example", "spf=pass smtp.mailfrom=bounces.lists.apache.example", 1), "Re: invoice", "The invoice module fails.", "List-Id: Dev <dev.lists.apache.example>"), // a list changed it
+		letter("PayPal <service@paypa1.example>", passes("paypa1.example"), "Your account", "Verify your password."),                                                                                                                                                      // a name that is not ours
 		letter("Ben <ben@partner.example>", passes("partner.example"), "New bank details", "Our bank account changed. Please pay the invoice to IBAN DE02 1203 0000 0000 2020 51."),
 		letter("Ben <ben@partner.example>", passes("partner.example"), "Hi", "Hello."),
 	); len(got) != 0 {
 		t.Errorf("moved %v of mails that nobody can be sure about", got)
+	}
+	// A forgery that cannot be proven does not hide the next one that can.
+	if got := movedOf(t, false, nil,
+		letter("Tom <tom@harborline.example>", strict+"; arc=pass", "Invoice", "Please settle the attached invoice."),
+		letter("Tom <tom@harborline.example>", strict, "Invoice", "Please settle the attached invoice."),
+	); !slices.Equal(got, []uint32{2}) {
+		t.Errorf("moved %v, want only the second", got)
 	}
 	if got := movedOf(t, true, nil, fraudMails()...); len(got) != 0 {
 		t.Errorf("a dry run moved %v", got)

@@ -36,8 +36,23 @@ type movedMail struct {
 	Folder   string    `json:"folder"`
 	Validity uint32    `json:"validity,omitempty"`
 	UID      uint32    `json:"uid,omitempty"` // 0: the server did not say
+	State    mailState `json:"state"`
 	Back     bool      `json:"back,omitempty"`
+	// Where the message was before. It keeps this number as long as it stays there.
+	FromValidity uint32 `json:"from_validity"`
+	FromUID      uint32 `json:"from_uid"`
 }
+
+// mailState says what is known about a message after an attempt to move it.
+type mailState string
+
+const (
+	mailStayed    mailState = ""          // nothing changed
+	mailMoved     mailState = "moved"     // it is in the new folder only
+	mailCopied    mailState = "copied"    // it is still in the old folder, and a copy can be in the new one
+	mailUnknown   mailState = "unknown"   // the connection ended before the answer
+	mailReturning mailState = "returning" // the same, on the way back
+)
 
 type movedMails struct {
 	mu   sync.Mutex // also keeps two changes of the mailbox apart
@@ -113,7 +128,13 @@ func (c *IMAPCollector) MoveMail(ctx context.Context, place core.MailPlace) (id,
 	defer c.moves.mu.Unlock()
 	now := c.now()
 	if before, again := c.moves.find(func(x movedMail) bool { return x.Key == place.Key }); again { // another alert about the same mail
-		return before.ID, "this mail was already moved; put it back with: 1sec enforce undo " + before.ID, nil
+		switch {
+		case before.Back:
+			return before.ID, "", errors.New("somebody put this mail back, so it stays in the mailbox")
+		case before.State == mailMoved:
+			return before.ID, "this mail was already moved; put it back with: 1sec enforce undo " + before.ID, nil
+		}
+		return before.ID, "", fmt.Errorf("1-SEC tried to move this mail before, and %s", before.doubt())
 	}
 	recent := 0
 	c.moves.find(func(x movedMail) bool {
@@ -136,7 +157,8 @@ func (c *IMAPCollector) MoveMail(ctx context.Context, place core.MailPlace) (id,
 		return "", "", err
 	}
 	// Written down before the first change, so that no crash hides a move.
-	moved := movedMail{ID: core.MailIDPrefix + place.Key[:min(10, len(place.Key))], Key: place.Key, At: now, Folder: aside}
+	moved := movedMail{ID: core.MailIDPrefix + place.Key[:min(10, len(place.Key))], Key: place.Key, At: now, Folder: aside,
+		State: mailUnknown, FromValidity: place.Validity, FromUID: place.UID}
 	if err := c.moves.note(func(list []movedMail) []movedMail { return append(list, moved) }, now); err != nil {
 		return "", "", err
 	}
@@ -144,19 +166,30 @@ func (c *IMAPCollector) MoveMail(ctx context.Context, place core.MailPlace) (id,
 	problem := c.moves.note(func(list []movedMail) []movedMail {
 		for i := range list {
 			if list[i].ID == moved.ID {
-				list[i].Validity, list[i].UID = copied.validity, copied.uid
+				list[i].Validity, list[i].UID, list[i].State = copied.validity, copied.uid, copied.state
 			}
 		}
-		if err != nil && !copied.there {
+		if copied.state == mailStayed {
 			list = slices.DeleteFunc(list, func(x movedMail) bool { return x.ID == moved.ID })
 		}
 		return list
 	}, now)
+	if moved.State = copied.state; err != nil && moved.State != mailStayed {
+		return moved.ID, "", errors.Join(fmt.Errorf("%w; %s", err, moved.doubt()), problem)
+	}
 	if err != nil {
-		return "", "", err
+		return "", "", errors.Join(err, problem)
 	}
 	_, _ = conn.do("LOGOUT")
 	return moved.ID, fmt.Sprintf("moved to the folder %q; put it back with: 1sec enforce undo %s", aside, moved.ID), problem
+}
+
+// doubt tells a person where to look when the move did not end well.
+func (m movedMail) doubt() string {
+	if m.State == mailCopied {
+		return fmt.Sprintf("the mail is still in the mailbox, and a copy can be in %q", m.Folder)
+	}
+	return fmt.Sprintf("it is not known whether the mail moved. Look in the mailbox and in %q. If it moved, this puts it back: 1sec enforce undo %s", m.Folder, m.ID)
 }
 
 // ReturnMail puts a message back into the mailbox.
@@ -176,21 +209,75 @@ func (c *IMAPCollector) ReturnMail(ctx context.Context, id string) error {
 	}
 	defer conn.close()
 	defer context.AfterFunc(ctx, conn.close)()
+	back := func(list []movedMail) []movedMail {
+		for i := range list {
+			list[i].Back = list[i].Back || list[i].ID == id
+		}
+		return list
+	}
+	if moved.State != mailMoved { // otherwise a second copy could get into the mailbox
+		switch here, err := conn.stillIn(c.mailbox, moved); {
+		case err != nil:
+			return err
+		case here && moved.State == mailReturning:
+			return c.moves.note(back, c.now()) // the last attempt did it
+		case here:
+			return fmt.Errorf("the mail is still in the mailbox, so nothing was put back; a copy can be in %q", moved.Folder)
+		}
+	}
 	if moved.UID == 0 {
 		if moved.Validity, moved.UID, err = conn.lookFor(moved.Folder, moved.Key); err != nil {
 			return err
 		}
 	}
-	if _, err := conn.transfer(moved.Folder, moved.Validity, moved.UID, moved.Key, c.mailbox); err != nil {
+	returned, err := conn.transfer(moved.Folder, moved.Validity, moved.UID, moved.Key, c.mailbox)
+	if err != nil && returned.state != mailStayed {
+		problem := c.moves.note(func(list []movedMail) []movedMail {
+			for i := range list {
+				if list[i].ID == id {
+					list[i].State = mailReturning
+				}
+			}
+			return list
+		}, c.now())
+		return errors.Join(fmt.Errorf("%w; it is not known whether the mail is back. Look in the mailbox, or run the same command again", err), problem)
+	}
+	if err != nil {
 		return err
 	}
 	_, _ = conn.do("LOGOUT")
-	return c.moves.note(func(list []movedMail) []movedMail {
-		for i := range list {
-			list[i].Back = list[i].Back || list[i].ID == id
+	return c.moves.note(back, c.now())
+}
+
+// stillIn looks for a message in the mailbox that it may never have left. A half
+// move can have marked it as deleted, so this mark goes.
+func (c *imapConn) stillIn(folder string, m movedMail) (bool, error) {
+	answer, err := c.do("EXAMINE " + imapQuoted(folder))
+	if err != nil {
+		return false, fmt.Errorf("opening %q: %w", folder, err)
+	}
+	uid := uint32(0)
+	if imapNumber(answer, "[UIDVALIDITY ") == m.FromValidity {
+		have, err := c.key(m.FromUID)
+		if err != nil {
+			return false, err
 		}
-		return list
-	}, c.now())
+		if have == m.Key {
+			uid = m.FromUID
+		}
+	}
+	if uid == 0 {
+		if _, uid, err = c.lookFor(folder, m.Key); errors.Is(err, errMailGone) {
+			return false, nil
+		} else if err != nil {
+			return false, err
+		}
+	}
+	if _, err := c.do("SELECT " + imapQuoted(folder)); err != nil {
+		return true, fmt.Errorf("opening %q: %w", folder, err)
+	}
+	_, err = c.do(fmt.Sprintf(`UID STORE %d -FLAGS.SILENT (\Deleted)`, uid))
+	return true, err
 }
 
 // offers asks the server what it can do. It can say more after the sign-in.
@@ -294,11 +381,20 @@ func (c *imapConn) openFor(command, folder string, validity, uid uint32, key str
 
 type imapCopy struct {
 	validity, uid uint32
-	there         bool // the message is in the new folder
+	state         mailState
+}
+
+// afterFailure tells what a failed command did. Only a clear no of the server
+// proves that nothing happened; the connection can also end after the work.
+func afterFailure(err error, refused mailState) mailState {
+	if no := (*imapRefusal)(nil); errors.As(err, &no) {
+		return refused
+	}
+	return mailUnknown
 }
 
 // transfer moves one message. It changes nothing unless the server can do it
-// without touching any other message.
+// without touching any other message. The state is right also with an error.
 func (c *imapConn) transfer(from string, validity, uid uint32, key, to string) (place imapCopy, err error) {
 	move, err := c.offers("MOVE")
 	if err != nil {
@@ -317,13 +413,19 @@ func (c *imapConn) transfer(from string, validity, uid uint32, key, to string) (
 	if move {
 		answer, err := c.do(fmt.Sprintf("UID MOVE %d %s", uid, imapQuoted(to)))
 		if err != nil {
+			place.state = afterFailure(err, mailStayed)
 			return place, fmt.Errorf("moving: %w", err)
 		}
 		place = copyPlace(append(answer, imapAnswer{text: c.done}))
-		if have, err := c.key(uid); err != nil || have != "" {
-			return place, errors.Join(errors.New("the mail server said that it moved the mail, but it is still there"), err)
+		place.state = mailUnknown
+		switch have, err := c.key(uid); {
+		case err != nil:
+			return place, fmt.Errorf("the mail server said that it moved the mail, but this could not be checked: %w", err)
+		case have != "":
+			place.state = mailCopied
+			return place, errors.New("the mail server said that it moved the mail, but it is still there")
 		}
-		place.there = true
+		place.state = mailMoved
 		return place, nil
 	}
 
@@ -333,12 +435,16 @@ func (c *imapConn) transfer(from string, validity, uid uint32, key, to string) (
 	}
 	answer, err := c.do(fmt.Sprintf("UID COPY %d %s", uid, imapQuoted(to)))
 	if err != nil {
+		if afterFailure(err, mailStayed) != mailStayed {
+			place.state = mailCopied // perhaps; the original was not touched
+		}
 		return place, fmt.Errorf("copying: %w", err)
 	}
-	if place = copyPlace(append(answer, imapAnswer{text: c.done})); place.uid == 0 {
+	place = copyPlace(append(answer, imapAnswer{text: c.done}))
+	place.state = mailCopied
+	if place.uid == 0 {
 		return place, fmt.Errorf("the mail server did not say where the copy in %q is; the mail stayed where it was", to)
 	}
-	place.there = true
 	if err := c.openFor("EXAMINE", to, place.validity, place.uid, key); err != nil {
 		return place, fmt.Errorf("the copy could not be checked; the mail stayed where it was: %w", err)
 	}
@@ -352,9 +458,11 @@ func (c *imapConn) transfer(from string, validity, uid uint32, key, to string) (
 		return place, fmt.Errorf("there is a copy in %q, but the mail could not be taken out of %q: %w", to, from, err)
 	}
 	if _, err := c.do(fmt.Sprintf("UID EXPUNGE %d", uid)); err != nil {
+		place.state = afterFailure(err, mailCopied)
 		_, _ = c.do(fmt.Sprintf(`UID STORE %d -FLAGS.SILENT (\Deleted)`, uid))
 		return place, fmt.Errorf("there is a copy in %q, but the mail could not be taken out of %q: %w", to, from, err)
 	}
+	place.state = mailMoved
 	return place, nil
 }
 

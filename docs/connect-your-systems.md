@@ -487,12 +487,12 @@ enforcement:
         - {action: move_mail, min_severity: HIGH}
 ```
 
-- **Which mail:** only three kinds, each with a HIGH or CRITICAL alert. A message in your own name that your server refused or should refuse, a sender whose domain looks almost like one of yours (`own_domains`), and a program that is disguised as a document or comes from a stranger. Words alone, a new sender or a short link never move a message.
+- **Which mail:** only three kinds, each with a HIGH or CRITICAL alert. A message in your own name that failed the check of your mail server although the DMARC rule of your domain asks to refuse such mail (`p=quarantine` or `p=reject`), a sender whose domain looks almost like one of yours (`own_domains`), and a program that is disguised as a document or comes from a stranger. Words alone, a new sender or a short link never move a message. Without such a DMARC rule, or when the message came through a mailing list or a forwarder that your server confirmed, you only get the alert, because honest mail can fail there too.
 - **Nothing is lost:** the message stays in the mailbox, complete and unread. A server without the command `MOVE` gets a copy first, and the original goes only after the copy was checked. If a server offers neither a move nor the removal of one single message, nothing is moved and the history says why.
-- **Undo:** `1sec enforce undo mail-1a2b3c4d5e`. The name stands in `1sec enforce history`. A message that came back is not moved again.
+- **Undo:** `1sec enforce undo mail-1a2b3c4d5e`. The name stands in `1sec enforce history`. A message that came back is not moved again. If the connection breaks in the middle, the history says that it is not known whether the message moved. The same command then looks in both folders first, so that you do not get it twice.
 - **Limit:** 20 messages an hour for each mailbox. After that, they stay and you only get the alerts.
 - **Delay:** 1-SEC looks once a minute, so a person can open a message before it moves. It is no replacement for the filter of your mail server.
-- **What we tried:** Dovecot, with and without `MOVE`. Gmail, Exchange Online and other providers were not tried with a real account. With Gmail, a folder is a label, so the message can still stand under "All mail".
+- **What we tried:** Dovecot, with and without `MOVE`, and with a connection that broke after the move. Gmail, Exchange Online and other providers were not tried with a real account. With Gmail, a folder is a label, so the message can still stand under "All mail".
 
 ### Firewall and network logs
 

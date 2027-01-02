@@ -998,6 +998,7 @@ The engine then asks the same questions once a day, one after the other, and tel
 | A Mail Record Of Your Domain Became Weaker | SPF, DMARC or MTA-STS protects less than at the last look, for example `p=reject` became `p=none`. 1-SEC asks a second time after two minutes | HIGH when forged mail gets through now, else MEDIUM |
 
 - **An answer that does not come** is no change. A name that DNS never answered for before is not called new, because it may be old.
+- **A slow DNS server:** a look that needs more than 20 minutes is given up. The log says so, and the next try is a day later.
 - **Honest owners:** put a name that is yours or a partner's into `trusted_domains` or `own_domains`. Then nobody asks about it.
 - **Privacy:** your DNS server sees about 500 questions a day for each domain. Nobody else is asked.
 - The last answers are kept in `mail/watched-domains.json` in the data folder. They hold only names and levels.

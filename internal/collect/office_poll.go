@@ -205,7 +205,11 @@ func (c *OfficeCollector) poll(ctx context.Context, publish func(*core.SecurityE
 					whole = false
 					continue
 				}
-				id := "record " + cutTo(raw.text("Id"), 128)
+				id := cutTo(raw.text("Id"), 128)
+				if id == "" { // it should always have one; two such records are still two
+					id = fmt.Sprintf("%x", sha256.Sum256(data))
+				}
+				id = "record " + id
 				if c.seen.Contains(id) {
 					continue
 				}
