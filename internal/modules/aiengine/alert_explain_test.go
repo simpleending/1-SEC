@@ -451,7 +451,8 @@ func TestExplainCloud(t *testing.T) {
 			if out := newExplainer(t, settings, b).Explain(context.Background(), p, a, false); out.Reason != "key_file_not_read" || sent != "" {
 				t.Errorf("no file: %+v", out)
 			}
-			for text, want := range map[string]string{"secret of something else": "key_file_holds_no_key", key + "\n": ""} {
+			for _, c := range [][2]string{{"secret of something else", "key_file_holds_no_key"}, {key + "\n", ""}} {
+				text, want := c[0], c[1]
 				sent = ""
 				if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 					t.Fatal(err)

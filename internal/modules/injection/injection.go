@@ -40,6 +40,7 @@ type Shield struct {
 	door         core.DoorMemory
 	exceptions   *core.WebExceptions
 	probes       *probeWatch
+	scans        *scanWatch
 }
 
 // Stats tracks detection statistics.
@@ -106,6 +107,7 @@ func (s *Shield) Start(ctx context.Context, bus *core.EventBus, pipeline *core.A
 	s.partly = core.NewManyWatch(1, time.Hour, false)
 	s.fileSentinel = &FileSentinel{}
 	s.shells = newShellWatch()
+	s.scans = newScanWatch()
 	return nil
 }
 
@@ -119,12 +121,13 @@ func (s *Shield) Stop() error {
 func (s *Shield) HandleEvent(event *core.SecurityEvent) error {
 	switch event.Type {
 	case "http_request", "api_request", "query", "graphql_request", "scan":
-		s.analyzeEvent(event)
 		if event.Type == "http_request" || event.Type == "api_request" {
 			s.checkScriptCall(event)
 			s.checkProbing(event)
-			s.checkFormFiles(event)
+			s.analyzeEvent(event, s.checkFormFiles(event))
+			break
 		}
+		s.analyzeEvent(event, nil)
 	case "file_upload":
 		s.checkScriptUpload(event)
 		s.analyzeFileUpload(event)

@@ -66,7 +66,8 @@ func ownOrAdministrator(sid *windows.SID) bool {
 	if sid == nil {
 		return false
 	}
-	if sid.IsWellKnown(windows.WinLocalSystemSid) || sid.IsWellKnown(windows.WinBuiltinAdministratorsSid) {
+	// "Owner rights" stand for the owner, who is checked on its own.
+	if sid.IsWellKnown(windows.WinCreatorOwnerRightsSid) || sid.IsWellKnown(windows.WinLocalSystemSid) || sid.IsWellKnown(windows.WinBuiltinAdministratorsSid) {
 		return true
 	}
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()

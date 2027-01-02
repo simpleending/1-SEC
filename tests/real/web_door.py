@@ -406,7 +406,9 @@ def exceptions(engine):
         rows = wait(lambda: (lambda rows: rows if len(rows) >= 3 else None)(found(engine, visitor)), 15) or found(engine, visitor)
         check(f"{name}, and keeps only that one quiet", len(rows) == 3, f"{[a['description'][:80] for a in rows]}")
     listed = sh(BIN, "api", "exceptions", "--config", engine.path, "--api-key", engine.key, env=engine.env(), cwd=engine.folder).stdout
-    check("1sec api exceptions counts them", "/posts/new" in listed and str(len(IMAGES)) in listed, listed[-500:])
+    row = next((line.split("\u2502") for line in listed.splitlines() if "/posts/new" in line), [])
+    kept = [int(cell) for cell in row if cell.strip().isdigit()]
+    check("1sec api exceptions counts what they kept quiet", len(kept) == 1 and kept[0] >= len(IMAGES) and kept[0] % len(IMAGES) == 0, listed[-500:])
 
 
 BROWSER = '''

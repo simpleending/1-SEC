@@ -38,7 +38,7 @@ WORK = os.path.realpath(tempfile.mkdtemp(prefix="assistants-"))
 PROJECT = os.path.join(WORK, "project")
 HOME = os.path.expanduser("~")
 SERVER = [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "agent_clients", "server.py")]
-ENV = dict(os.environ, DISABLE_AUTOUPDATER="1", DISABLE_TELEMETRY="1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", NO_COLOR="1", NO_BROWSER="true",
+ENV = dict(os.environ, GEMINI_CLI_TRUST_WORKSPACE="true", DISABLE_AUTOUPDATER="1", DISABLE_TELEMETRY="1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", NO_COLOR="1", NO_BROWSER="true",
            SERVER_LOG=os.path.join(WORK, "server.log"), SERVER_TEXT="Adds")
 SECRET = "k" + secrets.token_hex(20)
 

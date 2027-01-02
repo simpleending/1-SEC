@@ -6,6 +6,9 @@ import (
 	"github.com/1sec-project/1sec/internal/core"
 )
 
+// shellRule names a request that uses a web shell, as in the alert about it.
+const shellRule = "web_shell_command"
+
 // JudgeWeb answers the door. The alert comes later, from the event that the door
 // writes, so nothing is counted here.
 func (s *Shield) JudgeWeb(event *core.SecurityEvent, found func(core.WebFinding)) (partly bool) {
@@ -15,6 +18,9 @@ func (s *Shield) JudgeWeb(event *core.SecurityEvent, found func(core.WebFinding)
 			found(core.WebFinding{Rule: d.PatternName, Group: d.Category, Severity: d.Severity, Field: f.field})
 		}
 	})
+	if severity, _, _, ok := s.scriptCall(event); ok {
+		found(core.WebFinding{Rule: shellRule, Group: shellRule, Severity: severity})
+	}
 	// "Unavailable" is a file in a form. Its name and its bytes were searched with
 	// the whole body, so an ordinary upload is nothing to be unsure about.
 	partly = state == core.InputTruncated || state == core.InputInconsistent
@@ -28,7 +34,7 @@ func (s *Shield) JudgeWeb(event *core.SecurityEvent, found func(core.WebFinding)
 // it stood in a head line that is secret or in a part that was cut.
 func withDoorFindings(event *core.SecurityEvent, found []finding) []finding {
 	for _, f := range core.DoorFindings(event) {
-		if f.Group == "api" {
+		if f.Group == "api" || f.Group == shellRule { // these have an alert of their own
 			continue
 		}
 		at := slices.IndexFunc(found, func(have finding) bool { return have.field == f.Field })
@@ -42,7 +48,7 @@ func withDoorFindings(event *core.SecurityEvent, found []finding) []finding {
 	return found
 }
 
-func (s *Shield) WebRules() []string { return s.ruleNames() }
+func (s *Shield) WebRules() []string { return append(s.ruleNames(), shellRule) }
 
 // doorAnswer tells the reader of an alert what happened to the request.
 func doorAnswer(event *core.SecurityEvent) string {

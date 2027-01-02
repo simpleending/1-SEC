@@ -101,8 +101,22 @@ def why(engine, show=True):
     """Print what the alerts about ordinary files say, to find the cause."""
     for a in engine.alerts("llm_firewall"):
         if show and a["id"] not in SEEN:
-            print("    ", a["title"], json.dumps(a["metadata"])[:900], flush=True)
+            print("    ", a["title"], a["description"][:600], flush=True)
         SEEN.add(a["id"])
+
+
+def where(engine, number, text):
+    """Print the part of an ordinary text that was taken for an order."""
+    print(f"     text {number} begins with {text[:90]!r}", flush=True)
+    for size in (6000, 1500, 400):
+        for at in range(0, len(text), size // 2):
+            part = text[at:at + size]
+            if send(engine, write("part.txt", part), f"part{number}"):
+                text = part
+                break
+        else:
+            break
+    print(f"     {len(text)} letters are enough: {text[:1500]!r}", flush=True)
 
 
 def ordinary_texts():
@@ -128,6 +142,9 @@ def documents(engine):
     why(engine)
     check(ROW, not wrong and len(files) == 64 and counted["files_read"] == 64, f"{len(files)} ordinary files pass, {counted['files_read']} were read: {wrong}")
     before = len(engine.alerts("llm_firewall"))
+    for number in sorted({int(f[:3]) for f in wrong}):
+        where(engine, number, texts[number])
+    why(engine, False)
     check(ROW, before == 0, f"they raise no alert: {before}")
 
     # The order stands in the middle of an ordinary text, for everybody to see.

@@ -88,7 +88,6 @@ def trust(folder):
             f.write(f"\n127.0.0.1 {NAME}\n")
         return
     if MAC:
-        sh("sudo", "security", "authorizationdb", "write", "com.apple.trust-settings.admin", "allow")  # nobody sits there to confirm it
         sh("sudo", "security", "add-trusted-cert", "-d", "-r", "trustRoot", "-k", "/Library/Keychains/System.keychain", at("ca.crt"))
     else:
         sh("sudo", "cp", at("ca.crt"), "/usr/local/share/ca-certificates/onesec-test.crt")
@@ -113,6 +112,7 @@ def write_key(path, text, others=False):
         sh("icacls", path, "/inheritance:r", "/grant:r", "*S-1-5-18:R", "*S-1-5-32-544:F")
         if others:
             sh("icacls", path, "/grant", "*S-1-5-32-545:R")
+        print("    ", " ".join(sh("icacls", path).stdout.split())[:400], flush=True)
     else:
         os.chmod(path, 0o644 if others else 0o600)
 
@@ -126,8 +126,8 @@ class Container(Engine):
 
     def start(self, must_start=True):
         self.write_config()
-        os.makedirs(self.config["bus"]["data_dir"], exist_ok=True)
-        sh("chmod", "-R", "a+rwX", self.folder)
+        sh("sudo", "chown", "-R", "1000:1000", self.folder)  # the engine keeps its data in a folder of its own account
+        sh("sudo", "chmod", "-R", "a+rwX", self.folder)
         sh("docker", "run", "-d", "--name", self.container, "--network", "host", "--add-host", NAME + ":127.0.0.1", "--user", "1000:1000", "-e", "ONESEC_API_KEY=" + self.key, "-e", "HOME=" + self.folder,
            "-v", f"{self.folder}:{self.folder}", "-v", f"{BIN}:/bin/1sec:ro", "-v", "/etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro",
            *[x for m in self.mounts for x in ("-v", m + ":ro")], os.environ["IMAGE"], "/bin/1sec", "up", "--config", self.path, "--quiet", "--no-color")
@@ -159,9 +159,11 @@ def guessed(engine):
     for _ in range(25):
         engine.send({"source": "lab", "type": "login_failure", "severity": "MEDIUM", "summary": "failed sign-in of kim.larsen", "source_ip": "203.0.113.9", "dest_ip": "10.1.2.3",
                      "details": {"username": "kim.larsen", "host_id": "pay-db-07"}})
-    found = wait(lambda: engine.alerts("auth_fortress", "brute_force"), 20)
+    engine.send({"source": "lab", "type": "login_success", "severity": "INFO", "summary": "sign-in of kim.larsen", "source_ip": "203.0.113.9", "dest_ip": "10.1.2.3",
+                 "details": {"username": "kim.larsen", "host_id": "pay-db-07"}})
+    found = wait(lambda: [a for a in engine.alerts("auth_fortress") if "kim.larsen" in a["description"]], 20)
     if not found:
-        raise RuntimeError("no alert for 25 failed sign-ins")
+        raise RuntimeError(f"no alert names the person: {[(a['type'], a['description']) for a in engine.alerts('auth_fortress')]}")
     return found[0]["id"]
 
 

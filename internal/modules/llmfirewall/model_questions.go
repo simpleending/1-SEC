@@ -150,10 +150,10 @@ func (f *Firewall) askSupport(event *core.SecurityEvent, answer string, sources 
 	}
 }
 
-func (f *Firewall) raiseModelAnswer(event *core.SecurityEvent, kind, title, text string, refused bool, details map[string]any) {
+func (f *Firewall) raiseModelAnswer(event *core.SecurityEvent, alertType, title, text string, refused bool, details map[string]any) {
 	seen := *event
 	seen.ObservationOnly = true // the answer of a model may not lead to a block of the address
-	derived := core.NewDerivedEvent(&seen, ModuleName, kind, core.SeverityMedium, title)
+	derived := core.NewDerivedEvent(&seen, ModuleName, alertType, core.SeverityMedium, title)
 	derived.SourceIP = event.SourceIP
 	derived.Details["original_event_id"], derived.Details["direction"] = event.ID, directionOf(event)
 	for name, value := range details {

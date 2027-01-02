@@ -63,7 +63,7 @@ func shortDetail(event *core.SecurityEvent, keys ...string) string {
 
 // checkScriptUpload reports a server script that arrives as a picture or
 // document. A developer who deploys a script does not call it one.
-func (s *Shield) checkScriptUpload(event *core.SecurityEvent) {
+func (s *Shield) checkScriptUpload(event *core.SecurityEvent) (reported bool) {
 	name := shortDetail(event, "filename", "file_name", "upload_name")
 	if decoded, err := url.PathUnescape(name); err == nil {
 		name = decoded
@@ -86,15 +86,16 @@ func (s *Shield) checkScriptUpload(event *core.SecurityEvent) {
 	case scriptInside.MatchString(base):
 		severity, what = core.SeverityMedium, "hides a script ending inside its name"
 	default:
-		return
+		return false
 	}
 	s.shells.scripts.Add(base, uploadedScript{at: time.Now(), from: core.AddressKey(event.SourceIP)})
 	if core.OwnTestRun(event) {
 		severity = core.SeverityLow
 	}
 	s.raiseShell(event, severity, "Server Script Uploaded As A Harmless File",
-		fmt.Sprintf("%s uploaded %q, which %s. This is how a web shell gets onto a server. Delete the file and check whether it was opened. MITRE ATT&CK T1505.003.", event.SourceIP, truncate(base, 100), what),
+		fmt.Sprintf("%s uploaded %q, which %s. This is how a web shell gets onto a server. Delete the file and check whether it was opened. MITRE ATT&CK T1505.003.", event.SourceIP, truncate(base, 100), what)+doorAnswer(event),
 		"web_shell_upload")
+	return true
 }
 
 // sentCommand returns the system command that a request carries, or "".
@@ -114,28 +115,28 @@ func sentCommand(event *core.SecurityEvent, path string) string {
 	return ""
 }
 
-// checkScriptCall reports a request that uses a web shell: it sends a system
-// command to a script, or calls the script that was just uploaded.
-func (s *Shield) checkScriptCall(event *core.SecurityEvent) {
+// scriptCall looks for a request that uses a web shell: it sends a system command
+// to a script, or calls the script that was just uploaded. It counts nothing.
+func (s *Shield) scriptCall(event *core.SecurityEvent) (severity core.Severity, clean, command string, found bool) {
 	path := shortDetail(event, "path", "url")
-	clean, _, _ := strings.Cut(path, "?")
+	clean, _, _ = strings.Cut(path, "?")
 	if i := strings.Index(clean, "://"); i >= 0 {
 		_, rest, _ := strings.Cut(clean[i+3:], "/")
 		clean = "/" + rest
 	}
 	base := baseName(clean)
 	if !serverScript.MatchString(base) && !scriptInside.MatchString(base) {
-		return
+		return 0, "", "", false
 	}
-	command := sentCommand(event, path)
+	command = sentCommand(event, path)
 	inUploads := uploadFolder.MatchString(clean)
 	up, uploaded := s.shells.scripts.Get(base)
 	uploaded = uploaded && time.Since(up.at) < 24*time.Hour && (inUploads || up.from == core.AddressKey(event.SourceIP))
 	if command == "" && !uploaded {
-		return
+		return 0, "", "", false
 	}
 	status := core.DetailText(event, "status_code")
-	severity := core.SeverityHigh
+	severity = core.SeverityHigh
 	switch {
 	case strings.HasPrefix(status, "4"):
 		severity = core.SeverityMedium // somebody looks for a shell that is not there
@@ -145,15 +146,34 @@ func (s *Shield) checkScriptCall(event *core.SecurityEvent) {
 	if core.OwnTestRun(event) {
 		severity = core.SeverityLow
 	}
+	return severity, clean, command, true
+}
+
+func (s *Shield) checkScriptCall(event *core.SecurityEvent) {
+	severity, clean, command, found := s.scriptCall(event)
+	if !found {
+		return
+	}
 	if !s.shells.told.Add(severity.String()+" "+core.AddressKey(event.SourceIP)+" "+truncate(clean, 200), "x") {
 		return
+	}
+	// A program that tries a list of names is no use of a shell that is there.
+	more := ""
+	if severity <= core.SeverityMedium {
+		tell, last := s.scans.tell(event, severity.String()+" web shell", clean)
+		if !tell {
+			return
+		}
+		if last {
+			more = moreAttacksText
+		}
 	}
 	did := "called the script that was uploaded before"
 	if command != "" {
 		did = fmt.Sprintf("sent the system command %q to a script", command)
 	}
 	s.raiseShell(event, severity, "Web Shell Used",
-		fmt.Sprintf("%s %s at %s. If the server answered, the sender can run programs on it. Take the server off the network, keep the file for the investigation and replace the server's passwords and keys. MITRE ATT&CK T1505.003, T1059.", event.SourceIP, did, truncate(clean, 200)),
+		fmt.Sprintf("%s %s at %s. If the server answered, the sender can run programs on it. Take the server off the network, keep the file for the investigation and replace the server's passwords and keys. MITRE ATT&CK T1505.003, T1059.", event.SourceIP, did, truncate(clean, 200))+more+doorAnswer(event),
 		"web_shell_command")
 }
 

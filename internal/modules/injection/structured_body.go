@@ -197,8 +197,16 @@ func requestValues(fields map[string]string, media string, extras map[string][]s
 	return state
 }
 
-func (s *Shield) fieldDetections(value, name string, decoded []string) []Detection {
-	hits := s.AnalyzeInput(value, name)
+func (s *Shield) fieldDetections(value, name string, decoded []string) (hits []Detection) {
+	defer func() {
+		// One step out of a folder is often a slip. This one leads to a known hole.
+		for i := range hits {
+			if hits[i].Category == "path" && hits[i].Severity < core.SeverityHigh && core.GatewayDetour(value) {
+				hits[i].Severity = core.SeverityHigh
+			}
+		}
+	}()
+	hits = s.AnalyzeInput(value, name)
 	if len(decoded) == 0 {
 		return hits
 	}

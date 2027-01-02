@@ -345,7 +345,7 @@ func TestThirdRoundWeb(t *testing.T) {
 		story("Exchange detour in one line", "HIGH known_exploit", req("http_request", "POST", "/autodiscover/autodiscover.json?a=b%40c.d%2Fpowershell%2F", 404, fields{})),
 		story("mail programs ask for their server", "", req("http_request", "GET", "/autodiscover/autodiscover.json", 200, fields{"query": "Email=ann%40shop.example&Protocol=EWS&RedirectCount=1"}),
 			req("http_request", "GET", "/autodiscover/autodiscover.json/v1.0/ann@shop.example", 200, fields{"query": "Protocol=ActiveSync"}), req("http_request", "POST", "/ews/exchange.asmx", 200, fields{}), req("http_request", "POST", "/mapi/nspi/?MailboxId=7d1a@shop.example", 200, fields{})),
-		story("Citrix detour", "injection_detected", req("http_request", "GET", "/vpn/../vpns/cfg/smb.conf", 200, fields{})),
+		story("Citrix detour", "HIGH injection_detected", req("http_request", "GET", "/vpn/../vpns/cfg/smb.conf", 200, fields{})),
 		story("Citrix detour in a head line", "HIGH known_exploit", req("http_request", "GET", "/vpns/portal/a.xml", 403, fields{"headers": fields{"NSC_USER": "../../../netscaler/portal/templates/a"}})),
 		story("Citrix pages", "", req("http_request", "GET", "/vpn/index.html", 200, fields{}), req("http_request", "GET", "/vpns/portal/homepage.html", 200, fields{"headers": fields{"NSC_USER": "ann"}}), req("http_request", "GET", "/vpn/js/rdx/core/lang/rdx_en.json", 200, fields{})),
 

@@ -20,8 +20,8 @@ import time
 from lib import Engine, check, run_row, sh, wait
 
 ROW = "WEB-LOGS"
-HOME = "198.51.100.1"
-VISITORS = {name: f"198.51.100.{i}" for i, name in enumerate(("reader", "checker", "nikto", "ffuf", "curl", "scraper"), 10)}
+HOME = "93.184.20.1"  # only on the bridge of this computer
+VISITORS = {name: f"93.184.20.{i}" for i, name in enumerate(("reader", "checker", "nikto", "ffuf", "curl", "scraper"), 10)}
 SITE = "/usr/share/doc/python3.12/html"
 MODULES = {"injection_shield": {}, "api_fortress": {}, "network_guardian": {}}
 NGINX = f"""
@@ -123,14 +123,16 @@ def linux():
         os.truncate(path, 0)
     with Engine(MODULES, {"collectors": {"enabled": True, "sources": [{"type": "nginx", "log_path": web, "tag": "nginx"}, {"type": "haproxy", "log_path": balancer, "tag": "haproxy"}]}}) as engine:
         time.sleep(3)
+        box = tempfile.mkdtemp()
+        os.chmod(box, 0o777)  # linkchecker gives up the rights of root
         # Readers: a mirror of the whole manual, and a check of all its links.
-        visit("reader", "wget", "-q", "-r", "-l", "3", "--no-parent", "-P", tempfile.mkdtemp(), f"http://{HOME}/index.html", ok=False)
-        done = visit("checker", "runuser", "-u", "nobody", "--", "linkchecker", "--no-status", "-r", "3", f"http://{HOME}/index.html", ok=False)
+        visit("reader", "wget", "-q", "-w", "0.03", "-r", "-l", "3", "--no-parent", "-P", tempfile.mkdtemp(), f"http://{HOME}/index.html", ok=False)
+        done = visit("checker", "env", "HOME=" + box, "linkchecker", "--no-status", "-r", "3", f"http://{HOME}/index.html", ok=False)
+        print("    ", (done.stdout + done.stderr).strip()[-500:], flush=True)
         settle(engine, web)
         for name in ("reader", "checker"):
             rows, asked = of(engine, VISITORS[name]), len(lines(web, VISITORS[name]))
             check(ROW, asked > 300 and not rows, f"{name}: {asked} requests, {told(rows)}")
-        print("    ", done.stdout.strip()[-300:], flush=True)
 
         # HAProxy, against the list of curl.
         compare(engine, VISITORS["curl"], 8080, lambda *c: visit("curl", *c), "HAProxy")
