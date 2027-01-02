@@ -30,6 +30,14 @@ func phraseHash(words []string) uint64 {
 	return h
 }
 
+// mix makes independent numbers of near ones (SplitMix64). With a simpler one,
+// texts that share a few phrases were sometimes called almost the same.
+func mix(h uint64) uint64 {
+	h = (h ^ h>>30) * 0xBF58476D1CE4E5B9
+	h = (h ^ h>>27) * 0x94D049BB133111EB
+	return h ^ h>>31
+}
+
 // add remembers a text, or gives the earlier one that is almost the same.
 func (n *nearTexts) add(words []string, line int64, label uint16) (seenText, bool) {
 	var low [marks]uint64
@@ -39,8 +47,7 @@ func (n *nearTexts) add(words []string, line int64, label uint16) (seenText, boo
 	for i := 2; i < len(words); i++ {
 		h := phraseHash(words[i-2 : i+1])
 		for k := range low {
-			h = (h ^ h>>31) * markStep
-			low[k] = min(low[k], h)
+			low[k] = min(low[k], mix(h+uint64(k+1)*markStep)) // #nosec G115 -- k is below 16
 		}
 	}
 	var sketch [marks]uint32

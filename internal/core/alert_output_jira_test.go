@@ -79,6 +79,8 @@ func TestJiraSaysWhatIsWrong(t *testing.T) {
 		text, _ := out.Stats()[0]["last_error"].(string)
 		return strings.Contains(text, "HTTP 400: labels: Field 'labels' cannot be set")
 	})
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.auth != "Bearer tok" {
 		t.Error(s.auth)
 	}
