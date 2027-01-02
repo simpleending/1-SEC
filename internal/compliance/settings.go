@@ -28,16 +28,19 @@ var topics = map[string][]string{
 		"admin_policy_custom", "admin_compute_role", "rights_lead_to_admin", "unused_rights",
 		"role_trusts_anyone", "role_trusts_outside_account", "role_trusts_any_github_repo",
 		"aws-function-url-public", "aws-iam-admin", "aws-iam-escalation", "aws-policy-public", "aws-role-oidc", "aws-role-trust", "aws-s3-public-acl", "aws-s3-public-block",
+		"azure-storage-public", "gcp-public-member", "gcp-public-service", "gcp-basic-role",
 		"k8s-rbac-everything", "k8s-rbac-escalate", "k8s-rbac-secrets", "k8s-rbac-exec", "k8s-rbac-cluster-admin", "k8s-rbac-anonymous", "k8s-rbac-everyone", "k8s-default-account-token",
 		"github-workflow-write", "github-workflow-approve", "github-deploy-key-write", "github-outside-admin",
 	},
 	topicSignIn: {"root_without_mfa", "user_without_mfa", "unused_console_password", "weak_password_policy", "compose-no-password", "github-org-second-factor"},
 	topicNetwork: {
 		"open_ingress", "all_ports_open", "public_database", "eks_public_endpoint", "aws-eks-public",
+		"cloud-network-open-all", "cloud-network-open-admin", "cloud-database-public", "azure-database-firewall", "gcp-database-open",
 		"k8s-host-network", "k8s-host-port", "k8s-service-external-ips", "k8s-service-open", "k8s-network-policy-open", "k8s-network-policy-missing", "compose-open-database",
 	},
 	topicTransport: {
 		"aws-balancer-no-tls", "aws-balancer-old-tls", "aws-cdn-no-tls", "aws-search-no-tls", "k8s-ingress-no-tls", "docker-tls-off", "github-webhook-tls",
+		"azure-storage-no-tls", "azure-storage-old-tls",
 	},
 	topicEncryption: {
 		"database_unencrypted", "disk_encryption_default_off", "aws-cache-encryption", "aws-database-encryption", "aws-efs-encryption", "aws-volume-encryption", "aws-key-rotation",

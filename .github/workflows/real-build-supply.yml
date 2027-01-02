@@ -22,7 +22,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       CHANGED: ./configs ./internal/api ./internal/clustercheck ./internal/collect ./internal/compliance ./internal/core ./internal/modelfile ./internal/exposure ./internal/filecheck ./internal/modules/cloudposture ./internal/modules/supplychain ./cmd/1sec
     steps:
@@ -44,7 +44,12 @@ jobs:
           "$(go env GOPATH)/bin/staticcheck" -checks='all,-U1000,-ST1000,-ST1005,-S1007,-S1009,-S1039,-SA1019,-SA5011' $CHANGED
       - name: Unit tests
         shell: bash
-        run: go test $CHANGED
+        run: go test -timeout 25m ./...
+      - name: gosec
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-24.04' }}
+        run: |
+          go install github.com/securego/gosec/v2/cmd/gosec@latest
+          "$(go env GOPATH)/bin/gosec" -quiet -exclude=G101 -severity=high -confidence=medium -concurrency=4 ./cmd/... ./internal/...
 
   build:
     runs-on: ubuntu-24.04

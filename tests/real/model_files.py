@@ -187,7 +187,7 @@ def tensorflow():
     """Models that the real TensorFlow wrote. What they hold is read back with its own classes."""
     root = os.path.dirname(path("tf", "x"))
     sh(os.environ["TF_PYTHON"], os.path.join(os.path.dirname(os.path.abspath(__file__)), "make_tensorflow.py"), root,
-       env={**os.environ, "CUDA_VISIBLE_DEVICES": "-1", "TF_CPP_MIN_LOG_LEVEL": "3"})
+       env={**os.environ, "KERAS_BACKEND": "tensorflow", "CUDA_VISIBLE_DEVICES": "-1", "TF_CPP_MIN_LOG_LEVEL": "3"})
     with open(path("tf", "told.json")) as f:
         told = json.load(f)
     steps = told["operations"]

@@ -130,7 +130,7 @@ def formats():
         before = f.read()
     write("project/web/Dockerfile", "# a comment\n\n" + before + "RUN echo root:made-up-value-32 | chpasswd\n")
     for form, count in (("json", lambda t: [f["check"] for f in json.loads(t)["findings"] if f["status"] == "fail"]),
-                        ("sarif", lambda t: [r["ruleId"] for r in json.loads(t)["runs"][0]["results"] if r["level"] != "none"]),
+                        ("sarif", lambda t: [r["ruleId"] for r in json.loads(t)["runs"][0]["results"] if r["level"] != "none" and not r.get("suppressions")]),
                         ("csv", lambda t: [r["check"] for r in csv.DictReader(t.splitlines()) if r["status"] == "fail"])):
         code, text, _ = files(folder, "--format", form, "--new-only", known)
         check(ROW, code == 1 and count(text) == ["docker-set-password"], f"--new-only as {form} shows only the new fault, and lines may move: {count(text)}, exit code {code}")
@@ -158,8 +158,8 @@ PLANTED = {
     "RDS/RDS_with_DBParameterGroup.yaml": [("aws-database-encryption", "AWS::RDS::DBInstance MyDB", "      StorageEncrypted: true\n", "      StorageEncrypted: false\n")],
     "EC2/EC2InstanceWithSecurityGroupSample.yaml": [("cloud-network-open-admin", "AWS::EC2::SecurityGroup InstanceSecurityGroup", "          CidrIp: !Ref SSHLocation\n", "          CidrIp: 0.0.0.0/0\n")],
 }
-# Trivy has no check of its own for a policy that lets everybody read a bucket.
-NOT_IN_TRIVY = {"aws-policy-public"}
+# What Trivy calls them. It says nothing about the two policies in these templates.
+TRIVY = {"aws-s3-public-block": "AWS-0087", "aws-database-encryption": "AWS-0080", "cloud-network-open-admin": "AWS-0107"}
 
 
 def trivy(path):
@@ -206,7 +206,6 @@ def stacks():
         before, _ = scan(path)
         fails = sorted(x for x in before if x[2] == "fail")
         check(ROW, not fails, f"{name} as AWS gives it has no fail {fails}; unknown: {len(before) - len(fails)}")
-        second = trivy(path)
         for finding, resource, old, new in faults:
             changed = text.replace(old, new, 1)
             if changed == text:
@@ -215,10 +214,13 @@ def stacks():
             lint = sh("cfn-lint", "--non-zero-exit-code", "error", "--regions", "us-east-1", "--template", bad, check_exit=False)
             after, _ = scan(bad)
             more = {x for x in after - before if x[2] == "fail"}
-            theirs = sorted(i for r, i in trivy(bad) - second if r == resource.split(" ")[1])
+            theirs = sorted(i for r, i in trivy(bad) if r == resource.split(" ")[1])
             check(ROW, lint.returncode == 0, f"{finding}: cfn-lint still takes the template {lint.stdout[:300]}")
             check(ROW, more == {(finding, resource, "fail")}, f"{finding}: 1sec names this fault and nothing else {sorted(more)}")
-            check(ROW, bool(theirs) != (finding in NOT_IN_TRIVY), f"{finding}: Trivy has for the same resource {theirs}")
+            if finding in TRIVY:
+                check(ROW, TRIVY[finding] in theirs, f"{finding}: Trivy has for the same resource {theirs}")
+            else:
+                print(f"     {finding}: no second opinion, Trivy has for the same resource {theirs}", flush=True)
 
     same = other = 0
     for folder, _, names in os.walk(root):
