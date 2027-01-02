@@ -229,6 +229,7 @@ func isSensitiveKey(key string) bool {
 		"tokens":        true,
 		"password":      true,
 		"authorization": true,
+		"externalid":    true, // of a role in another AWS account
 		"aliveurl":      true, // monitors put the secret in the address
 	}
 	if exact[n] {

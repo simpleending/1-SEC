@@ -56,7 +56,11 @@ type awsMemory struct {
 
 func (c *AWSPostureCollector) useStateDir(dir string) {
 	if dir != "" {
-		hash := sha256.Sum256([]byte(c.target + "\x00" + c.tag))
+		name := c.target + "\x00" + c.tag
+		if c.role.ARN != "" {
+			name += "\x00" + c.role.Account()
+		}
+		hash := sha256.Sum256([]byte(name))
 		c.file = filepath.Join(dir, fmt.Sprintf("aws-posture-%x.json", hash[:16]))
 	}
 }
@@ -142,7 +146,7 @@ func (c *AWSPostureCollector) judge(f *awsFacts) *awsRound {
 			}
 			seen[key] = true
 			if i := slices.IndexFunc(c.accepted, func(a core.AcceptedFinding) bool {
-				return a.Finding == finding.finding && a.Resource == finding.resource && !a.Expired(f.now)
+				return a.Finding == finding.finding && a.Resource == finding.resource && ofThisAccount(a, f.account) && !a.Expired(f.now)
 			}); i >= 0 {
 				r.accepted[i] = append(r.accepted[i], finding)
 				continue
@@ -305,7 +309,7 @@ type AWSPostureReport struct {
 	Account          string             `json:"account_id"`
 	SignIn           string             `json:"sign_in,omitempty"` // the way, never the key
 	Regions          []string           `json:"regions"`
-	LastScan         time.Time          `json:"last_scan"`
+	LastScan         time.Time          `json:"last_scan,omitzero"` // absent while an account was never read
 	Checks           []AWSCheckReport   `json:"checks"`
 	Open             []AWSFindingReport `json:"open"`
 	OpenTotal        int                `json:"open_total"`
@@ -381,6 +385,9 @@ func (c *AWSPostureCollector) makeReport(f *awsFacts, r *awsRound) *AWSPostureRe
 					Resource: a.Resource, Detail: finding.detail, Reason: a.Reason, Until: a.Until})
 			}
 		}
+		if !ofThisAccount(a, f.account) {
+			continue
+		}
 		switch name := a.Finding + " " + a.Resource; {
 		case a.Expired(f.now):
 			report.ExpiredAccepted = append(report.ExpiredAccepted, name)
@@ -405,6 +412,42 @@ func (c *AWSPostureCollector) makeReport(f *awsFacts, r *awsRound) *AWSPostureRe
 			result.Result = "unknown"
 		}
 		report.Checks = append(report.Checks, result)
+	}
+	return report
+}
+
+func ofThisAccount(a core.AcceptedFinding, account string) bool {
+	return a.Account == "" || a.Account == account
+}
+
+// nothingRead is the report of an account that did not let 1-SEC in. Every check
+// is unknown, and what was found before stays open and not confirmed.
+func (c *AWSPostureCollector) nothingRead(f *awsFacts, call awsCall) *AWSPostureReport {
+	r := &awsRound{now: f.now, index: map[string]int{}}
+	if c.memory.Account == f.account {
+		for i := range c.memory.Open {
+			c.memory.Open[i].Confirmed = false
+		}
+		r.memory = c.memory
+	}
+	f.unusedRights = c.unusedRights
+	outcome := f.calls[awsPlace{call, awsGlobal}]
+	for _, check := range f.checks() {
+		for _, needed := range check.needs {
+			f.calls[awsPlace{needed, awsGlobal}] = outcome
+		}
+	}
+	report := c.makeReport(f, r)
+	report.UnusedAccepted = []string{} // nobody knows
+	for i := range report.Checks {
+		one := &report.Checks[i]
+		if one.Refused, one.Failed = nil, []string{string(call)}; outcome.denied {
+			one.Refused, one.Failed = one.Failed, nil
+		}
+	}
+	report.LastScan = time.Time{}
+	if last := c.report.Load(); last != nil {
+		report.LastScan = last.LastScan
 	}
 	return report
 }

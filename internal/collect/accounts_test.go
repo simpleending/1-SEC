@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/1sec-project/1sec/internal/accounts"
+	"github.com/1sec-project/1sec/internal/core"
 )
 
 func asked(t *testing.T, list []accounts.Account) string {
@@ -29,7 +30,7 @@ func TestKeycloakAccounts(t *testing.T) {
 	old := time.Now().AddDate(-2, 0, 0).UnixMilli()
 	f.left = fmt.Sprintf(`[{"type":"password","createdDate":%d}]`, old)
 	f.groupRoles = `{"clientMappings":{"realm-management":{"mappings":[{"name":"realm-admin"}]}}}`
-	list, notes, ok, err := RemoteAccounts(context.Background(), "keycloak", f.URL+"/realms/corp")
+	list, notes, ok, err := RemoteAccounts(context.Background(), core.CollectorConfig{Type: "keycloak", LogPath: f.URL + "/realms/corp"})
 	if err != nil || !ok || len(list) != 2 || list[0].Email != "ana@corp.example" || !*list[0].Enabled || list[0].LastUsed != nil || list[0].Used != nil {
 		t.Fatalf("%+v %v %v", list, notes, err)
 	}
@@ -40,7 +41,7 @@ func TestKeycloakAccounts(t *testing.T) {
 
 	f.happened(map[string]any{"type": "LOGIN", "userId": "u-ana", "ipAddress": "192.0.2.9", "time": time.Now().AddDate(0, 0, -100).UnixMilli()})
 	f.left = `[{"type":"password"},{"type":"webauthn"}]`
-	if list, _, _, err = RemoteAccounts(context.Background(), "keycloak", f.URL+"/realms/corp"); err != nil || asked(t, list) != "ana: unused_90_days\nboss: unused_90_days" {
+	if list, _, _, err = RemoteAccounts(context.Background(), core.CollectorConfig{Type: "keycloak", LogPath: f.URL + "/realms/corp"}); err != nil || asked(t, list) != "ana: unused_90_days\nboss: unused_90_days" {
 		t.Errorf("%s %v", asked(t, list), err)
 	}
 
@@ -48,23 +49,23 @@ func TestKeycloakAccounts(t *testing.T) {
 		t.Errorf("hidden roles are not told: %v", notes)
 	}
 	f.clients, f.userRoles = `[{"id":"c1"}]`, `{"realmMappings":[{"name":"default-roles-corp"}]}`
-	if list, notes, _, err = RemoteAccounts(context.Background(), "keycloak", f.URL+"/realms/corp"); err != nil || list[0].Admin == nil || *list[0].Admin || len(notes) != 1 {
+	if list, notes, _, err = RemoteAccounts(context.Background(), core.CollectorConfig{Type: "keycloak", LogPath: f.URL + "/realms/corp"}); err != nil || list[0].Admin == nil || *list[0].Admin || len(notes) != 1 {
 		t.Errorf("an ordinary user: %+v %v %v", list[0], notes, err)
 	}
 	f.userRoles = `{"realmMappings":[{"name":"default-roles-corp"}],"clientMappings":{"realm-management":{"mappings":[{"name":"realm-admin"}]}}}`
-	if list, _, _, err = RemoteAccounts(context.Background(), "keycloak", f.URL+"/realms/corp"); err != nil || list[0].Admin == nil || !*list[0].Admin || *list[1].Admin {
+	if list, _, _, err = RemoteAccounts(context.Background(), core.CollectorConfig{Type: "keycloak", LogPath: f.URL + "/realms/corp"}); err != nil || list[0].Admin == nil || !*list[0].Admin || *list[1].Admin {
 		t.Errorf("an administrator: %+v %v", list, err)
 	}
 
 	f.refuse["/admin/realms/corp/users/u-ana/credentials"] = 403
-	if _, notes, _, err = RemoteAccounts(context.Background(), "keycloak", f.URL+"/realms/corp"); err != nil || len(notes) != 2 {
+	if _, notes, _, err = RemoteAccounts(context.Background(), core.CollectorConfig{Type: "keycloak", LogPath: f.URL + "/realms/corp"}); err != nil || len(notes) != 2 {
 		t.Errorf("a refused question is not told: %v %v", notes, err)
 	}
 	f.refuse["/admin/realms/corp/users"] = 403
-	if _, _, _, err = RemoteAccounts(context.Background(), "keycloak", f.URL+"/realms/corp"); err == nil {
+	if _, _, _, err = RemoteAccounts(context.Background(), core.CollectorConfig{Type: "keycloak", LogPath: f.URL + "/realms/corp"}); err == nil {
 		t.Error("a refused list is not an error")
 	}
-	if _, _, ok, _ := RemoteAccounts(context.Background(), "nginx", "x"); ok {
+	if _, _, ok, _ := RemoteAccounts(context.Background(), core.CollectorConfig{Type: "nginx", LogPath: "x"}); ok {
 		t.Error("nginx has no accounts")
 	}
 }

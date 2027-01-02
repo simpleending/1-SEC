@@ -59,8 +59,14 @@ func cmdCheckAccounts(configPath, staffPath string, outFmt OutputFormat) {
 		review.Notes = append(review.Notes, fmt.Sprintf("%s cannot be read, so only this computer was checked: %v", configPath, err))
 	} else if cfg.Collectors.Enabled {
 		for _, source := range cfg.Collectors.Sources {
-			if list, notes, ok, err := collect.RemoteAccounts(ctx, source.Type, source.LogPath); ok {
-				add(source.Type+" "+source.LogPath, list, notes, err)
+			for _, one := range source.EachAccount() {
+				name := one.Type + " " + one.LogPath
+				if len(one.Roles) > 0 {
+					name += ", account " + one.Roles[0].Account()
+				}
+				if list, notes, ok, err := collect.RemoteAccounts(ctx, one); ok {
+					add(name, list, notes, err)
+				}
 			}
 		}
 	}

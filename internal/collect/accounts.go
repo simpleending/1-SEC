@@ -27,8 +27,10 @@ const (
 
 // RemoteAccounts reads the accounts of one configured source for the account
 // review. ok is false for a source that has none. It only reads.
-func RemoteAccounts(ctx context.Context, kind, target string) (list []accounts.Account, notes []string, ok bool, err error) {
-	switch kind {
+// A source with several AWS accounts is asked once for each, see EachAccount.
+func RemoteAccounts(ctx context.Context, source core.CollectorConfig) (list []accounts.Account, notes []string, ok bool, err error) {
+	target := source.LogPath
+	switch source.Type {
 	case "keycloak":
 		client, err := newKeycloakClient(target, os.Getenv("KEYCLOAK_CLIENT_ID"), os.Getenv("KEYCLOAK_CLIENT_SECRET"))
 		if err != nil {
@@ -44,7 +46,11 @@ func RemoteAccounts(ctx context.Context, kind, target string) (list []accounts.A
 		list, notes, err = c.accounts(ctx)
 		return list, notes, true, err
 	case "aws_posture":
-		c := NewAWSPostureCollector(target, "")
+		made := awsPostures(source, core.CollectorsConfig{})
+		if several, ok := made.(*awsAccounts); ok {
+			made = several.all[0]
+		}
+		c := made.(*AWSPostureCollector)
 		if err := c.useKeys(); err != nil {
 			return nil, nil, true, err
 		}

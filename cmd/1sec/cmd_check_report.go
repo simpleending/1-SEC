@@ -251,7 +251,11 @@ func awsReport(accounts []collect.AWSPostureReport) checkReport {
 		if a.SignIn != "" {
 			name += " (" + a.SignIn + ")"
 		}
-		names = append(names, fmt.Sprintf("%s, read %s", name, incidentTime(a.LastScan)))
+		read := "read " + incidentTime(a.LastScan)
+		if a.LastScan.IsZero() {
+			read = "not read"
+		}
+		names = append(names, name+", "+read)
 		titles := map[string]string{}
 		for _, c := range a.Checks {
 			titles[c.Finding] = c.Title

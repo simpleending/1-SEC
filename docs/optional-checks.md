@@ -1292,7 +1292,7 @@ Write numbers without quotes. For example, `api_max_rpm: 12.5` fails validation 
 
 ## Read AWS account settings
 
-Cloud Posture Manager can read the settings of one AWS account every six hours and report 37 kinds of fault. It is off until you add the source:
+Cloud Posture Manager can read the settings of one AWS account, or of [several](#read-several-accounts), every six hours and report 37 kinds of fault. It is off until you add the source:
 
 ```yaml
 collectors:
@@ -1396,6 +1396,45 @@ Some small rights are enough to get all the others. `rights_lead_to_admin` names
 
 It also follows several steps, such as a role that leads to a second role. What is not counted: rights and role trust with a condition (except `iam:PassedToService`), old versions of a policy, and machines and functions that run already. A refusal counts only when it has no condition. The rights in the policies of AWS are known only for those named under [limits](#limits). An organization's own rules can close a way that is shown here.
 
+### Read several accounts
+
+Without this setting 1-SEC reads the account that it signs in to. With `roles` it reads the accounts in the list instead, each through a role in it:
+
+```yaml
+    - type: aws_posture
+      log_path: "us-east-1,eu-west-1"
+      roles:
+        - arn: arn:aws:iam::111111111111:role/1sec-reader
+          external_id: "a-long-word-of-your-own"   # only if the role asks for one
+        - arn: arn:aws:iam::222222222222:role/1sec-reader
+```
+
+1. In each account, make a role with the read-only policy above. Its trust policy names the user or role that 1-SEC [signs in](connect-your-systems.md#sign-in-to-aws) with:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": {"AWS": "arn:aws:iam::333333333333:role/1sec-engine"},
+      "Action": "sts:AssumeRole",
+      "Condition": {"StringEquals": {"sts:ExternalId": "a-long-word-of-your-own"}}
+    }
+  ]
+}
+```
+
+2. Allow the identity of 1-SEC `sts:AssumeRole` on exactly these roles. It needs no other right.
+
+- **Only the list is read.** To read the account of the sign-in too, make a role there and add it. An account that you move into the list reports its open findings once more.
+- **Each finding names its account:** in the alert, in the status and in `1sec check --aws`.
+- **An account that refuses does not stop the others.** Its checks are `unknown` and name `sts:AssumeRole`. What was found there before stays open with `confirmed: false`. After an hour 1-SEC also raises an alert that names the account.
+- The keys of a role end after one hour and are renewed. The external ID is in no log, alert or status.
+- `1sec check accounts` reads the users of every account in the list.
+- At most 50 roles, one for each account. Four accounts are read at the same time, and each may take 30 minutes.
+- **Tested** with three accounts in Moto, an imitation of AWS. Moto lets everybody take on a role, so a small test server judged the trust policy and the external ID. Not tried with real accounts.
+
 ### What it reports
 
 | Finding | At most | When |
@@ -1472,12 +1511,14 @@ collectors:
       until: 2027-03-31
 ```
 
+With several roles, every entry for AWS also needs `account: "111111111111"`, because two accounts can have the same names.
+
 Copy `resource` from the status. It is exact and cannot be a pattern: another port, account or bucket is a new finding. The finding stays in the status as accepted, with your reason. After the last day (UTC) it counts as a finding again and raises an alert at the next scan. An exception that matches nothing is shown as `accepted_without_finding`. Changes need a restart. Do not accept more than you have looked at: an accepted finding also stays quiet when it gets more serious.
 
 ### Limits
 
 - It reads settings, not events. What happens between two scans is a matter of the [CloudTrail rules](connect-your-systems.md). The user report of AWS can be four hours old.
-- One account for each engine. Organization-wide rules, service control policies and permission boundaries are not weighed. A user or role with a boundary is left out of the full-rights checks.
+- Accounts are not found by themselves: name each one in `roles`. Organization-wide rules, service control policies and permission boundaries are not weighed. A user or role with a boundary is left out of the full-rights checks.
 - Full rights means a policy that allows everything, or all of IAM, on every resource without a condition. A list of single rights counts when it holds one of the steps of `rights_lead_to_admin`.
 - `unused_rights` looks at users and roles that are older than 90 days. Broad means a policy that allows everything in a service, on every resource and without a condition. Your own policies are read for this. Of the policies of AWS, only these count: `AdministratorAccess`, `PowerUserAccess`, `IAMFullAccess`, and the full-access policies for S3, EC2, RDS, DynamoDB, Lambda, SQS, SNS, Systems Manager and CloudWatch Logs. Users and roles with a boundary, and the roles of IAM Identity Center, are left out.
 - AWS does not record every use (`iam:PassRole` for example), counts refused attempts as use, and does not say when a right was given. So a right from last week can show as unused. At most 200 users and roles are asked in one scan, for at most 10 minutes. With more, those without a finding stay `unknown`. When an alert already says that a user or role has full rights, this finding stands only in the status.

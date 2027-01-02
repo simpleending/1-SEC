@@ -244,6 +244,9 @@ type CollectorConfig struct {
 	// UnusedRights makes aws_posture also ask which broad rights nobody uses. It
 	// needs two more read rights and more calls.
 	UnusedRights bool `yaml:"unused_rights,omitempty"`
+	// Roles makes aws_posture and aws_s3 read these AWS accounts, each through a
+	// role in it, instead of the account of the sign-in.
+	Roles []AWSRole `yaml:"roles,omitempty"`
 	// ExpectEvery is the longest quiet time that is normal for this source.
 	ExpectEvery string `yaml:"expect_every,omitempty"`
 }
@@ -347,6 +350,9 @@ func (c CollectorsConfig) Validate() error {
 		}
 		if source.UnusedRights && source.Type != "aws_posture" {
 			return fmt.Errorf("collectors.sources[%d].unused_rights works only with aws_posture", i)
+		}
+		if err := source.checkRoles(); err != nil {
+			return fmt.Errorf("collectors.sources[%d].%w", i, err)
 		}
 		switch source.Type {
 		case "nginx", "iis", "haproxy", "auth", "authlog", "pfsense", "json", "jsonlog", "github",
