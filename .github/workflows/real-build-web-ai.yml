@@ -17,7 +17,7 @@ concurrency:
 jobs:
   model-refusal:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       JUDGE: granite4:3b
       JUDGE_BLOB: 6c02683809a8dc4eb05c78d44bc63bcd707703b078998fa58829c858ab337bb0
@@ -58,6 +58,7 @@ jobs:
           "$HOME/ollama/bin/ollama" pull "$MODEL" 2>/dev/null
           echo "$JUDGE_BLOB  $HOME/.ollama/models/blobs/sha256-$JUDGE_BLOB" | sha256sum -c -
           echo "$MODEL_BLOB  $HOME/.ollama/models/blobs/sha256-$MODEL_BLOB" | sha256sum -c -
+          python3 tests/real/prompt_try.py
           LITELLM="$RUNNER_TEMP/litellm/bin/litellm" ONESEC_BIN="$PWD/1sec" python3 tests/real/model_refusal.py
 
   # Temporary: a copy of real-explain.yml.
