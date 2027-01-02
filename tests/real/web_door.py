@@ -388,7 +388,7 @@ def known_holes(engine):
             visitor = f"127.0.{i}.{9 + n}"
             status = ask(port, target, None, visitor)[0]
             rows = wait(lambda: found(engine, visitor), 15) or []
-            check(f"{name}, the old hole of {what} is refused and named once", status == 403 and [a["type"] for a in rows] == ["known_exploit"], f"{status} {[(a['type'], a['title']) for a in rows]}")
+            check(f"{name}, the old hole of {what} is refused and named once", status == 403 and len(rows) == 1 and "CVE-20" in rows[0]["description"], f"{status} {[(a['type'], a['description'][-200:]) for a in rows]}")
         check(f"{name}, no alert about them", not found(engine, good), f"{[a['title'] for a in found(engine, good)]}")
 
 

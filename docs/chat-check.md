@@ -269,6 +269,7 @@ Limits:
 - LiteLLM asks 1-SEC only about requests that also hold text. A message with a picture alone never arrives here.
 - One request holds at most 20 files, and 24 MiB in all.
 - The own rules, limits for private data and the connected model do not read files.
+- A script inside a PDF is not reported here: it is a danger for the person who opens the file, and a model does not run it.
 - Sound and tool definitions are not checked.
 
 ## Speed

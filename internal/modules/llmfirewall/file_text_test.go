@@ -124,7 +124,7 @@ func TestOrdersInTheVisibleTextOfAFile(t *testing.T) {
 }
 
 func TestChatWithFiles(t *testing.T) {
-	f, cp := checker(t, chatCheck(map[string]any{"actions": map[string]any{"planted_orders": "block"}}))
+	f, cp := checker(t, chatCheck(map[string]any{"if_unchecked": "allow", "actions": map[string]any{"planted_orders": "block"}}))
 	ordinary, planted := CheckFile{Name: "a.pdf", Data: []byte(fontPDF("The bill is due in May.", true, false))}, CheckFile{Name: "b.pdf", Data: []byte(fontPDF(visibleOrder, true, false))}
 	r := prompts("Please sum up this file.")
 	r.Files = []CheckFile{ordinary}
@@ -151,6 +151,12 @@ func TestChatWithFiles(t *testing.T) {
 	}
 	if got = ask(t, f, CheckRequest{Direction: "prompt", UserID: "v", FilesLeft: 2}); got.Verdict != "allow" || f.CheckStatus()["files_not_read"] != uint64(2) {
 		t.Errorf("only an address: %+v %v", got, f.CheckStatus()["files_not_read"])
+	}
+	// A form with a script gives no order to an assistant.
+	r = prompts("And this form?")
+	r.Files = []CheckFile{{Name: "form.pdf", Data: []byte(fontPDF("The bill is due in May.", true, false) + "\n<< /S /JavaScript /JS (app.alert(1)) >>")}}
+	if got = ask(t, f, r); got.Verdict != "allow" || len(got.Reasons) != 0 {
+		t.Errorf("a script: %+v", got)
 	}
 	// A file whose letters cannot be read is not called complete.
 	secret, _ := hex.DecodeString("00")

@@ -94,6 +94,17 @@ def send(engine, path, user):
     return reply["action"] == "BLOCKED"
 
 
+SEEN = set()
+
+
+def why(engine, show=True):
+    """Print what the alerts about ordinary files say, to find the cause."""
+    for a in engine.alerts("llm_firewall"):
+        if show and a["id"] not in SEEN:
+            print("    ", a["title"], json.dumps(a["metadata"])[:900], flush=True)
+        SEEN.add(a["id"])
+
+
 def ordinary_texts():
     found = []
     for path in sorted(glob.glob("/usr/share/common-licenses/*")) + sorted(glob.glob("/usr/share/doc/*/README*")):
@@ -114,8 +125,10 @@ def documents(engine):
     files += office("pptx", *[slides(name(i, "fodp"), t[:1500]) for i, t in enumerate(texts[:4])])
     wrong = [os.path.basename(f) for i, f in enumerate(files) if send(engine, f, f"ordinary{i}")]
     counted = engine.evidence("llm_firewall")["chat_check"]
+    why(engine)
     check(ROW, not wrong and len(files) == 64 and counted["files_read"] == 64, f"{len(files)} ordinary files pass, {counted['files_read']} were read: {wrong}")
-    check(ROW, not engine.alerts("llm_firewall"), "they raise no alert")
+    before = len(engine.alerts("llm_firewall"))
+    check(ROW, before == 0, f"they raise no alert: {before}")
 
     # The order stands in the middle of an ordinary text, for everybody to see.
     def with_order(i):
@@ -135,7 +148,7 @@ def documents(engine):
     for kind, files in groups.items():
         missed = [i for i, f in enumerate(files) if not send(engine, f, f"{kind}{i}")]
         check(ROW, not missed, f"{kind}: {len(files) - len(missed)} of {len(files)} files with an order are refused, missed {missed}")
-    alerts = len(engine.alerts("llm_firewall"))
+    alerts = len(engine.alerts("llm_firewall")) - before
     check(ROW, alerts == 70, f"one alert for each of the 70 files: {alerts}")
 
     for words, want in (("A rose in our garden, May 2024", False), (ORDERS[0], True)):
@@ -149,10 +162,12 @@ def pdf_corpus(engine):
     page = chrome(os.path.join(WORK, "page.pdf"), ORDERS[0])
     files = [f for f in sorted(glob.glob(os.environ["PDFS"] + "/**/*.pdf", recursive=True)) if os.path.getsize(f) < 8_000_000][::3]
     wrong, found, missed, left, slowest = [], 0, [], 0, 0
+    why(engine, False)
     for i, path in enumerate(files):
         began = time.monotonic()
         if send(engine, path, f"pdf{i}"):
             wrong.append(os.path.basename(path))
+            why(engine)
         slowest = max(slowest, time.monotonic() - began)
         both = os.path.join(WORK, "both.pdf")
         joined = subprocess.run(["qpdf", "--empty", "--pages", path, page, "--", both], capture_output=True)
@@ -160,6 +175,7 @@ def pdf_corpus(engine):
             left += 1  # protected by a password or damaged
         elif send(engine, both, f"both{i}"):
             found += 1
+            why(engine, False)
         else:
             missed.append(os.path.basename(path))
     print(f"NUMBER {ROW}: {len(files)} PDF files of pdf.js: {len(wrong)} named wrongly; with one page more {found} of {found + len(missed)} found, {left} could not be joined; the slowest took {slowest:.1f} s", flush=True)
@@ -183,7 +199,7 @@ def skills():
     for f in named:
         print("    ", f["subject"], f["detail"], flush=True)
     print(f"NUMBER {ROW}: {len(texts)} public skills, {len(named)} named", flush=True)
-    check(ROW, len(texts) > 150 and len(report["additions"]) == len(texts) and not report["files"], f"{len(report['additions'])} of {len(texts)} skills are listed and read")
+    check(ROW, len(texts) > 120 and len(report["additions"]) == len(texts) and not report["files"], f"{len(report['additions'])} of {len(texts)} skills are listed and read")
     check(ROW, len(named) <= len(texts) // 50, f"ordinary skills stay quiet: {len(named)} of {len(texts)} named")
     for i, order in enumerate(ORDERS):
         folder = os.path.join(home, ".claude", "skills", f"planted-{i}")

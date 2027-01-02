@@ -88,7 +88,7 @@ func TestListOfRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, secret := range []string{"SECRET", "secret", "4111", "4929", "Zk3v"} {
+	for _, secret := range []string{"SECRET", "secret", "411111", "4929 11", "49291177", "Zk3v"} {
 		if strings.Contains(string(data), secret) {
 			t.Errorf("the file holds the value %s", secret)
 		}

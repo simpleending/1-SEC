@@ -1,10 +1,12 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
 
+	"github.com/1sec-project/1sec/internal/core"
 	"github.com/1sec-project/1sec/internal/modules/aiengine"
 )
 
@@ -35,6 +37,36 @@ func (s *Server) readyExplainer(w http.ResponseWriter) *aiengine.AlertExplainer 
 // handleAlertExplain handles POST /api/v1/alerts/{id}/explain. It asks the
 // connected AI model about one alert and changes nothing.
 func (s *Server) handleAlertExplain(w http.ResponseWriter, r *http.Request, id string) {
+	s.handleExplain(w, r, func() (explainFunc, bool) {
+		alert := s.engine.Pipeline.GetAlertByID(id)
+		if alert == nil {
+			writeError(w, http.StatusNotFound, "alert_not_found", "alert not found")
+			return nil, false
+		}
+		return func(ctx context.Context, x *aiengine.AlertExplainer, showPrompt bool) aiengine.Explanation {
+			return x.Explain(ctx, s.engine.Pipeline, alert, showPrompt)
+		}, true
+	})
+}
+
+// handleIncidentExplain handles POST /api/v1/incidents/{id}/explain.
+func (s *Server) handleIncidentExplain(w http.ResponseWriter, r *http.Request, x *core.Incidents, id string) {
+	s.handleExplain(w, r, func() (explainFunc, bool) {
+		incident, ok := x.Get(id)
+		if !ok {
+			writeError(w, http.StatusNotFound, "not_found", core.ErrNoIncident.Error())
+			return nil, false
+		}
+		return func(ctx context.Context, x *aiengine.AlertExplainer, showPrompt bool) aiengine.Explanation {
+			return x.ExplainIncident(ctx, s.engine.Pipeline, incident, showPrompt)
+		}, true
+	})
+}
+
+type explainFunc func(ctx context.Context, x *aiengine.AlertExplainer, showPrompt bool) aiengine.Explanation
+
+// handleExplain reads the request, and find answers it itself when there is nothing to explain.
+func (s *Server) handleExplain(w http.ResponseWriter, r *http.Request, find func() (explainFunc, bool)) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
 		return
@@ -48,9 +80,8 @@ func (s *Server) handleAlertExplain(w http.ResponseWriter, r *http.Request, id s
 		writeError(w, http.StatusBadRequest, "invalid_request", `the body must be {"show_prompt": true or false}`)
 		return
 	}
-	alert := s.engine.Pipeline.GetAlertByID(id)
-	if alert == nil {
-		writeError(w, http.StatusNotFound, "alert_not_found", "alert not found")
+	explain, found := find()
+	if !found {
 		return
 	}
 	explainer := s.readyExplainer(w)
@@ -58,10 +89,14 @@ func (s *Server) handleAlertExplain(w http.ResponseWriter, r *http.Request, id s
 		return
 	}
 	s.allowSlowAnswer(w, explainer.Wait())
-	out := explainer.Explain(r.Context(), s.engine.Pipeline, alert, in.ShowPrompt)
+	out := explain(r.Context(), explainer, in.ShowPrompt)
 	if !in.ShowPrompt {
-		s.logger.Info().Str("alert_id", alert.ID).Str("connection", out.Connection).Bool("answered", out.Usable).
-			Str("reason", out.Reason).Msg("a person asked an AI model to explain an alert")
+		kind, id := "alert", out.AlertID
+		if out.Incident != nil {
+			kind, id = "incident", out.Incident.ID
+		}
+		s.logger.Info().Str(kind+"_id", id).Str("connection", out.Connection).Bool("answered", out.Usable).
+			Str("reason", out.Reason).Msg("a person asked an AI model to explain an " + kind)
 	}
 	writeJSON(w, http.StatusOK, out)
 }

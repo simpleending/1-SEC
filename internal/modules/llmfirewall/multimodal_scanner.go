@@ -1029,6 +1029,10 @@ var pdfActions = func() *regexp.Regexp {
 	return regexp.MustCompile("/(" + strings.Join(names, "|") + `)[\s/<(>\[\]]`)
 }()
 
+// pdfScript is a danger for the person who opens the file. A model never runs it,
+// and many ordinary forms have one.
+const pdfScript = "pdf_javascript_action"
+
 // scanPDFJavaScript detects JavaScript in PDFs that could inject instructions.
 func scanPDFJavaScript(data []byte) []MultimodalDetection {
 	at := pdfActions.FindIndex(data)
@@ -1038,7 +1042,7 @@ func scanPDFJavaScript(data []byte) []MultimodalDetection {
 	region := string(data[at[0]:min(len(data), at[0]+200)])
 	return []MultimodalDetection{{
 		Layer:       "pdf_hidden",
-		Technique:   "pdf_javascript_action",
+		Technique:   pdfScript,
 		Content:     region,
 		Severity:    core.SeverityHigh,
 		Description: "PDF contains a script or launch action, which may run code or inject instructions when opened by an AI agent",

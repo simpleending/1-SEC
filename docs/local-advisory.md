@@ -302,6 +302,23 @@ ordinary words such as `backup` when a resource has that name. A name that stand
 other text, such as a command, a file name or a message, can also get through. So
 can an unusual secret. Look at `--show-prompt` before you agree.
 
+### Ask about a whole incident
+
+`1sec incidents explain <incident-id>` asks the same model about an
+[incident](connect-your-systems.md#follow-an-attack-chain-as-one-incident): what
+happened in order, whether it looks like one attack, and what to look at next. It
+uses the same settings, consent and hourly limit, and hides the same names. A program
+can call `POST /api/v1/incidents/<id>/explain`.
+
+The model gets what 1-SEC knows about the incident, then its alerts: the attack chain,
+then the worst and newest ones, as many as fit into 6,000 bytes. It does not get the
+facts of each alert; ask about one alert for those. The output says how many alerts
+did not fit. If some did not fit, 1-SEC does not pass on the answer "likely harmless".
+
+When the alert list no longer has an alert, only the short copy in the incident is
+left. 1-SEC cannot tell which names stand in it, so a cloud model does not get its
+title.
+
 ### Planted text
 
 An attacker can write orders into a file name or a command, so that the model calls

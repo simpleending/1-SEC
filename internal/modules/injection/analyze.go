@@ -211,10 +211,14 @@ func (s *Shield) analyzeEvent(event *core.SecurityEvent) {
 			}
 		}
 
+		known := ""
+		if categories["path"] && core.GatewayDetour(fieldsToScan[fieldName]) {
+			known = " " + core.GatewayDetourText
+		}
 		alert := core.NewAlert(newEvent,
 			fmt.Sprintf("Injection Attack Detected: %s", strings.Join(catList, ", ")),
 			fmt.Sprintf("Detected %d injection pattern(s) in field %q from IP %s. Categories: %s. Highest severity: %s.",
-				len(detections), fieldName, event.SourceIP, strings.Join(catList, ", "), maxSeverity.String())+doorAnswer(event),
+				len(detections), fieldName, event.SourceIP, strings.Join(catList, ", "), maxSeverity.String())+known+doorAnswer(event),
 		)
 		rawCategories := make([]string, 0, len(categories))
 		for category := range categories {

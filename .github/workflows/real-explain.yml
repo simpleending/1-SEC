@@ -11,6 +11,7 @@ on:
       - "internal/modules/aiengine/**"
       - "internal/core/alert_related.go"
       - "internal/core/redact_text.go"
+      - "internal/core/incident.go"
       - "cmd/1sec/cmd_alerts_explain.go"
       - "tests/real/alert_explain.py"
       - ".github/workflows/real-explain.yml"

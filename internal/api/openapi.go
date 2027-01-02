@@ -48,6 +48,7 @@ var apiRoutes = []apiRoute{
 	{"GET", incidentsPath + "/{id}", "One incident.", "", ""},
 	{"POST", incidentsPath + "/{id}/close", "Close an incident.", "", "note"},
 	{"POST", incidentsPath + "/{id}/reopen", "Open an incident again.", "", "note"},
+	{"POST", incidentsPath + "/{id}/explain", "Ask the connected AI model what an incident means. It changes nothing.", "", "show_prompt:boolean"},
 	{"POST", incidentsPath + "/{id}/assign", "Give an incident to a person. An empty owner means nobody.", "", "owner* note"},
 	{"GET", "/api/v1/people", "Risk score of each person, the highest first.", "limit:integer", ""},
 	{"GET", "/api/v1/computers", "Risk score of each computer, the highest first.", "limit:integer", ""},

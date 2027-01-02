@@ -714,7 +714,7 @@ func (f *Firewall) readCheckFile(r CheckRequest, file CheckFile, way func(string
 	if w.over() {
 		return nil, false
 	}
-	findings, whole = f.readFile(r.event("document_upload", "filename", file.Name), file.Data, "", file.Type, file.Name, w)
+	findings, whole = f.readFile(r.event("document_upload", "filename", file.Name), file.Data, "", file.Type, file.Name, false, w)
 	f.checks.filesRead.Add(1)
 	if len(findings) == 0 {
 		f.checks.files.Add(sum, whole)

@@ -96,70 +96,90 @@ func groupEvidence(list []core.RelatedAlert, most int) (groups []evidenceGroup, 
 	return groups, leftOut
 }
 
-// packEvidence only reads the alerts. Without hidden the names stay in.
+// packer builds an evidence pack item by item. Without hidden the names stay in.
+type packer struct {
+	pack    evidencePack
+	items   []evidenceItem
+	about   map[string]any       // what stands before the evidence, or nothing
+	unsafe  map[*core.Alert]bool // their text can hold names that nobody would find
+	secrets []string
+	hidden  *placeholders
+}
+
+func newPacker(secrets []string, hidden *placeholders) *packer {
+	return &packer{pack: evidencePack{people: map[string]bool{}}, unsafe: map[*core.Alert]bool{}, secrets: secrets, hidden: hidden}
+}
+
+// know learns the names in an alert. All of them must be known before a text is hidden.
+func (p *packer) know(a *core.Alert) {
+	p.unsafe[a] = p.hidden != nil && a.NamesMissing()
+	for name, kind := range a.Names() {
+		p.name(kind, name)
+	}
+}
+
+func (p *packer) name(kind, name string) {
+	p.hidden.know(strings.ToUpper(kind), name)
+	if kind == "user" {
+		p.pack.people[strings.ToLower(name)] = true
+	}
+}
+
+func (p *packer) text(s string, most int) string {
+	cut := len(s) > 8*most
+	s = readable(s, 8*most)
+	if readsAsOrder(s) {
+		p.pack.orders++
+		return explainOrder
+	}
+	// A cut comes after the masks: half a key looks like no key.
+	s = p.hidden.hide(core.RedactText(s, p.secrets))
+	if cut && p.hidden != nil { // the end can hold half a name
+		s = cutText(s, max(0, len(s)-core.LongestName))
+	}
+	return cutText(s, most)
+}
+
+// add puts one alert into the pack, or says that it does not fit.
+func (p *packer) add(a *core.Alert, what string, times, describe int, facts bool) bool {
+	orders := p.pack.orders
+	e := evidenceItem{Number: len(p.items) + 1, What: what, Time: a.Timestamp.UTC().Format(time.RFC3339),
+		Module: p.text(a.Module, 60), Type: p.text(a.Type, 120), Severity: a.Severity.String(),
+		Title: explainTooManyNames}
+	if !p.unsafe[a] {
+		e.Title, e.Description = p.text(a.Title, 200), p.text(a.Description, describe)
+	}
+	if times > 1 {
+		e.Times = times
+	}
+	if a.Status != core.AlertStatusOpen {
+		e.Review = a.Status.String()
+	}
+	if facts && !p.unsafe[a] {
+		e.Facts = explainedFacts(a, p.text)
+	}
+	data := packJSON(p.about, append(slices.Clone(p.items), e))
+	if data == nil || len(data) > explainData {
+		p.pack.orders = orders
+		return false
+	}
+	p.items, p.pack.data = append(p.items, e), data
+	p.pack.lines = append(p.pack.lines, EvidenceLine{e.Number, what, a.ID, a.Timestamp.UTC(), times, e.Severity, readable(a.Title, 200)})
+	return true
+}
+
+// packEvidence only reads the alerts.
 func packEvidence(alert *core.Alert, chain, earlier []core.RelatedAlert, secrets []string, hidden *placeholders) evidencePack {
-	var p evidencePack
+	p := newPacker(secrets, hidden)
 	parts, left := groupEvidence(chain, explainChain)
 	before, more := groupEvidence(earlier, explainEarlier)
-	p.leftOut = left + more
+	p.pack.leftOut = left + more
 	groups := append(parts, before...)
-	p.people = map[string]bool{}
-	unsafe := map[*core.Alert]bool{} // their text can hold names that nobody would find
-	for i := -1; i < len(groups); i++ {
-		a := alert
-		if i >= 0 {
-			a = groups[i].Alert
-		}
-		unsafe[a] = hidden != nil && a.NamesMissing()
-		for name, kind := range a.Names() {
-			hidden.know(strings.ToUpper(kind), name)
-			if kind == "user" {
-				p.people[strings.ToLower(name)] = true
-			}
-		}
+	p.know(alert)
+	for _, g := range groups {
+		p.know(g.Alert)
 	}
-	text := func(s string, most int) string {
-		cut := len(s) > 8*most
-		s = readable(s, 8*most)
-		if readsAsOrder(s) {
-			p.orders++
-			return explainOrder
-		}
-		// A cut comes after the masks: half a key looks like no key.
-		s = hidden.hide(core.RedactText(s, secrets))
-		if cut && hidden != nil { // the end can hold half a name
-			s = cutText(s, max(0, len(s)-core.LongestName))
-		}
-		return cutText(s, most)
-	}
-	var items []evidenceItem
-	add := func(a *core.Alert, what string, times, describe int) bool {
-		orders := p.orders
-		e := evidenceItem{Number: len(items) + 1, What: what, Time: a.Timestamp.UTC().Format(time.RFC3339),
-			Module: text(a.Module, 60), Type: text(a.Type, 120), Severity: a.Severity.String(),
-			Title: explainTooManyNames}
-		if !unsafe[a] {
-			e.Title, e.Description = text(a.Title, 200), text(a.Description, describe)
-		}
-		if times > 1 {
-			e.Times = times
-		}
-		if a.Status != core.AlertStatusOpen {
-			e.Review = a.Status.String()
-		}
-		if len(items) == 0 && !unsafe[a] {
-			e.Facts = explainedFacts(a, text)
-		}
-		data := packJSON(append(slices.Clone(items), e))
-		if len(data) > explainData {
-			p.orders = orders
-			return false
-		}
-		items, p.data = append(items, e), data
-		p.lines = append(p.lines, EvidenceLine{e.Number, what, a.ID, a.Timestamp.UTC(), times, e.Severity, readable(a.Title, 200)})
-		return true
-	}
-	if !add(alert, "the alert to explain", 1, 1200) {
+	if !p.add(alert, "the alert to explain", 1, 1200, true) {
 		return evidencePack{}
 	}
 	for _, g := range groups {
@@ -170,18 +190,20 @@ func packEvidence(alert *core.Alert, chain, earlier []core.RelatedAlert, secrets
 				what = "attack chain that 1-SEC built from this and other alerts"
 			}
 		}
-		if !add(g.Alert, what, g.times, 200) {
-			p.leftOut += g.times
+		if !p.add(g.Alert, what, g.times, 200, false) {
+			p.pack.leftOut += g.times
 		}
 	}
-	return p
+	return p.pack
 }
 
-func packJSON(items []evidenceItem) []byte {
+func packJSON(about map[string]any, items []evidenceItem) []byte {
 	var out bytes.Buffer
 	encoder := json.NewEncoder(&out)
 	encoder.SetEscapeHTML(false)
-	if encoder.Encode(map[string]any{"evidence": items}) != nil {
+	all := map[string]any{"evidence": items}
+	maps.Copy(all, about)
+	if encoder.Encode(all) != nil {
 		return nil
 	}
 	return bytes.TrimSpace(out.Bytes())

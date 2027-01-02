@@ -171,3 +171,16 @@ func TestHiddenFolderThatIsNotThere(t *testing.T) {
 		}
 	}
 }
+
+func TestGatewayDetourIsNamed(t *testing.T) {
+	for path, want := range map[string]bool{"/vpn/../vpns/cfg/smb.conf": true, "/static/../../../etc/passwd": false} {
+		alerts := core.NewAlertPipeline(zerolog.Nop(), 10)
+		s := startedShieldWithPipeline(t, alerts)
+		e := core.NewSecurityEvent("web", "http_request", core.SeverityInfo, "request")
+		e.SourceIP, e.Details = "93.184.20.9", map[string]any{"method": "GET", "path": path, "status_code": "200"}
+		_ = s.HandleEvent(e)
+		if got := alerts.GetAlerts(core.SeverityInfo, 10); len(got) != 1 || strings.Contains(got[0].Description, "CVE-2019-19781") != want {
+			t.Errorf("%s: %+v", path, got)
+		}
+	}
+}

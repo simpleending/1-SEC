@@ -92,6 +92,54 @@ func TestAlertExplainRoute(t *testing.T) {
 	}
 }
 
+func TestIncidentExplainRoute(t *testing.T) {
+	asked := 0
+	s, _ := explainServer(t, map[string]any{"confirm_alert_details_shared_local": true}, func(w http.ResponseWriter, _ *http.Request) {
+		asked++
+		modelAnswer(w)
+	})
+	incident := attackChain(t, s)
+	before, _ := json.Marshal(s.engine.Incidents.List(""))
+	call := func(method, id, key, body string) (int, aiengine.Explanation) {
+		r := httptest.NewRequest(method, incidentsPath+"/"+id+"/explain", strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+key)
+		w := httptest.NewRecorder()
+		s.server.Handler.ServeHTTP(w, r)
+		var out aiengine.Explanation
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return w.Code, out
+	}
+	for name, c := range map[string]struct {
+		method, id, key, body string
+		code                  int
+	}{
+		"get":              {"GET", incident.ID, "test-key", "", 405},
+		"read-only key":    {"POST", incident.ID, "reader", "{}", 403},
+		"wrong body":       {"POST", incident.ID, "test-key", `{"note":"x"}`, 400},
+		"unknown incident": {"POST", "inc-000000000000", "test-key", "{}", 404},
+	} {
+		if code, _ := call(c.method, c.id, c.key, c.body); code != c.code {
+			t.Errorf("%s: %d, want %d", name, code, c.code)
+		}
+	}
+	if code, shown := call("POST", incident.ID, "test-key", `{"show_prompt":true}`); code != 200 || shown.Request == "" || asked != 0 {
+		t.Fatalf("prompt: %d %+v", code, shown)
+	}
+	code, out := call("POST", incident.ID, "test-key", `{}`)
+	if code != 200 || !out.Usable || out.Incident == nil || out.Incident.ID != incident.ID || len(out.Evidence) != 3 || asked != 1 {
+		t.Fatalf("answer: %d %+v", code, out)
+	}
+	if after, _ := json.Marshal(s.engine.Incidents.List("")); !bytes.Equal(before, after) {
+		t.Error("the incident was changed")
+	}
+	if route, resource := auditRoute(incidentsPath + "/abc/explain"); route != incidentsPath+"/:resource/explain" || resource != core.AuditResourceHash("abc") {
+		t.Errorf("audit: %s %s", route, resource)
+	}
+	if route, _ := auditRoute(incidentsPath + "/abc/somebody"); route != incidentsPath+"/:resource" {
+		t.Errorf("audit of an unknown action: %s", route)
+	}
+}
+
 func TestAlertExplainPermissionAndAudit(t *testing.T) {
 	path := "/api/v1/alerts/abc/explain"
 	if p, ok := requiredPermission(path, "POST"); !ok || p != core.PermissionAlerts {

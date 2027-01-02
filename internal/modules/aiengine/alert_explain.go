@@ -13,7 +13,7 @@ import (
 	"github.com/1sec-project/1sec/internal/core"
 )
 
-// An alert is explained only when a person asks for it, by the one model that
+// An alert or an incident is explained only when a person asks for it, by the one model that
 // this person connected. The answer is shown and nothing else: no code path
 // leads from it to an alert, a block or a command.
 
@@ -68,10 +68,11 @@ type Explanation struct {
 	Reason        string            `json:"reason,omitempty"` // a fixed code, if there is no answer
 	Message       string            `json:"message,omitempty"`
 	Note          string            `json:"note,omitempty"`
-	AlertID       string            `json:"alert_id"`
-	AlertTitle    string            `json:"alert_title"`
-	AlertSeverity string            `json:"alert_severity"`
-	AlertStatus   string            `json:"alert_status"`
+	AlertID       string            `json:"alert_id,omitempty"`
+	AlertTitle    string            `json:"alert_title,omitempty"`
+	AlertSeverity string            `json:"alert_severity,omitempty"`
+	AlertStatus   string            `json:"alert_status,omitempty"`
+	Incident      *ExplainedCase    `json:"incident,omitempty"` // in place of the alert
 	Connection    string            `json:"connection,omitempty"`
 	Model         string            `json:"model,omitempty"`
 	Cloud         bool              `json:"cloud"`
@@ -88,6 +89,15 @@ type Explanation struct {
 	Destination string            `json:"destination,omitempty"` // only with ShowPrompt
 	Request     string            `json:"request,omitempty"`     // the exact bytes
 	Names       map[string]string `json:"placeholders,omitempty"`
+}
+
+// ExplainedCase names the incident that was explained.
+type ExplainedCase struct {
+	ID       string `json:"id"`
+	Title    string `json:"title"`
+	Severity string `json:"severity"`
+	State    string `json:"state"`
+	Alerts   int    `json:"alerts"`
 }
 
 type ExplainedReason struct {
@@ -308,8 +318,20 @@ func (x *AlertExplainer) Wait() time.Duration {
 // and returns what would be sent, also before the person has agreed to share.
 func (x *AlertExplainer) Explain(ctx context.Context, pipeline *core.AlertPipeline, alert *core.Alert, showPrompt bool) Explanation {
 	out := Explanation{AlertID: alert.ID, AlertTitle: readable(alert.Title, 300),
-		AlertSeverity: alert.Severity.String(), AlertStatus: alert.Status.String(),
-		Connection: x.route, Model: x.model, Cloud: x.cloud}
+		AlertSeverity: alert.Severity.String(), AlertStatus: alert.Status.String(), Note: ExplainNote}
+	return x.explain(ctx, out, explainTask, showPrompt, func(hidden *placeholders) evidencePack {
+		chain, earlier := pipeline.RelatedAlerts(alert, explainLookBack)
+		return packEvidence(alert, chain, earlier, x.secrets, hidden)
+	})
+}
+
+// explain asks task about what collect finds. The note of out goes with an answer.
+func (x *AlertExplainer) explain(ctx context.Context, out Explanation, task modelTask, showPrompt bool, collect func(*placeholders) evidencePack) Explanation {
+	note, about := out.Note, "alert"
+	if out.Incident != nil {
+		about = "incident"
+	}
+	out.Note, out.Connection, out.Model, out.Cloud = "", x.route, x.model, x.cloud
 	fail := func(reason string) Explanation {
 		out.Reason, out.Message = reason, explainMessage(reason, x)
 		return out
@@ -328,10 +350,9 @@ func (x *AlertExplainer) Explain(ctx context.Context, pipeline *core.AlertPipeli
 	if x.cloud {
 		hidden = newPlaceholders()
 	}
-	chain, earlier := pipeline.RelatedAlerts(alert, explainLookBack)
-	pack := packEvidence(alert, chain, earlier, x.secrets, hidden)
+	pack := collect(hidden)
 	out.Evidence, out.LeftOut, out.Orders = pack.lines, pack.leftOut, pack.orders
-	request := x.body(explainTask, pack.data)
+	request := x.body(task, pack.data)
 	if len(pack.data) == 0 || request == nil {
 		return fail("request_not_prepared")
 	}
@@ -344,7 +365,7 @@ func (x *AlertExplainer) Explain(ctx context.Context, pipeline *core.AlertPipeli
 	}
 
 	var answer explainedAnswer
-	reason := x.question(ctx, explainTask, pack.data, func(content string) string {
+	reason := x.question(ctx, task, pack.data, func(content string) string {
 		var ok bool
 		if answer, ok = readExplanation(content, len(pack.lines), func(s string, most int) string {
 			return plainAnswer(s, most, hidden, pack.people)
@@ -367,7 +388,7 @@ func (x *AlertExplainer) Explain(ctx context.Context, pipeline *core.AlertPipeli
 		return fail("no_reason_with_evidence")
 	}
 	x.counts.Answered++
-	out.Note = ExplainNote
+	out.Note = note
 	out.Usable, out.Verdict, out.Summary, out.Reasons, out.NextSteps = true, answer.verdict, answer.summary, answer.reasons, answer.steps
 	if pack.orders > 0 {
 		out.Remarks = append(out.Remarks, fmt.Sprintf("%d text(s) in the evidence read like an order to an AI or like a claim that all is well. The model did not get them. Look at them yourself: somebody may want to hide something.", pack.orders))
@@ -376,8 +397,12 @@ func (x *AlertExplainer) Explain(ctx context.Context, pipeline *core.AlertPipeli
 			out.Remarks = append(out.Remarks, `The model answered "likely harmless". With such texts in the evidence, 1-SEC does not pass that on.`)
 		}
 	}
+	if out.Verdict == "likely_harmless" && out.Incident != nil && pack.leftOut > 0 {
+		out.Verdict = "not_enough_data"
+		out.Remarks = append(out.Remarks, `The model answered "likely harmless" without seeing all alerts of this incident. 1-SEC does not pass that on.`)
+	}
 	if out.Verdict == "likely_harmless" {
-		out.Remarks = append(out.Remarks, "An attacker can write things into logs that make an attack look ordinary. Check the evidence yourself before you close this alert.")
+		out.Remarks = append(out.Remarks, "An attacker can write things into logs that make an attack look ordinary. Check the evidence yourself before you close this "+about+".")
 	}
 	return out
 }

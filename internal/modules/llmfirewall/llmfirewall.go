@@ -2237,18 +2237,21 @@ func (f *Firewall) analyzeMultimodal(event *core.SecurityEvent) {
 	if len(rawData) == 0 && textContent == "" {
 		return
 	}
-	f.readFile(event, rawData, textContent, contentType, filename, reading{})
+	f.readFile(event, rawData, textContent, contentType, filename, true, reading{})
 }
 
 // readFile judges one file, raises the alerts and returns what it found. It is
 // not whole when a part of the text was not read.
-func (f *Firewall) readFile(event *core.SecurityEvent, rawData []byte, textContent, contentType, filename string, way reading) (result []Finding, whole bool) {
+func (f *Firewall) readFile(event *core.SecurityEvent, rawData []byte, textContent, contentType, filename string, scripts bool, way reading) (result []Finding, whole bool) {
 	// Infer content type from filename if not provided
 	if contentType == "" && filename != "" {
 		contentType = inferContentType(filename)
 	}
 
 	detections := ScanMultimodal(rawData, textContent, contentType)
+	if !scripts { // no order to an assistant
+		detections = slices.DeleteFunc(detections, func(d MultimodalDetection) bool { return d.Technique == pdfScript })
+	}
 	if len(detections) == 0 { // or the same order would be told twice
 		text, whole := fileText(rawData)
 		if len(rawData) == 0 {

@@ -34,6 +34,14 @@ func auditRoute(path string) (string, string) {
 		id := strings.TrimSuffix(strings.TrimPrefix(path, "/api/v1/alerts/"), explainSuffix)
 		return "/api/v1/alerts/:resource" + explainSuffix, core.AuditResourceHash(id)
 	}
+	if rest, ok := strings.CutPrefix(path, incidentsPath+"/"); ok {
+		id, action, _ := strings.Cut(rest, "/")
+		switch action {
+		case "close", "reopen", "assign", "explain":
+			return incidentsPath + "/:resource/" + action, core.AuditResourceHash(id)
+		}
+		return incidentsPath + "/:resource", core.AuditResourceHash(rest)
+	}
 	for _, prefix := range []string{"/api/v1/operators/", "/api/v1/sensors/", exceptionsPath + "/", "/api/v1/alerts/", "/api/v1/enforce/approve/", "/api/v1/enforce/reject/", "/api/v1/enforce/rollback/", "/api/v1/enforce/policies/", "/api/v1/enforce/dry-run/", "/api/v1/enforce/test/", "/api/v1/enforce/webhooks/retry/"} {
 		if strings.HasPrefix(path, prefix) {
 			return prefix + ":resource", core.AuditResourceHash(strings.TrimPrefix(path, prefix))

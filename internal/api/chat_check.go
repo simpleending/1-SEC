@@ -199,6 +199,14 @@ func (s *Server) handleLiteLLM(w http.ResponseWriter, r *http.Request) {
 	if !s.readChatCheck(w, r, &body, false) {
 		return
 	}
+	letters := 0
+	for _, text := range body.Texts {
+		letters += len(text)
+	}
+	if letters > chatCheckBody/2 { // only files may make a request larger
+		writeError(w, http.StatusServiceUnavailable, "body_too_large", "a chat check holds at most 2 MiB of text")
+		return
+	}
 	fromApplication := strings.EqualFold(r.Header.Get(callerHeader), "application")
 	user := firstOf(body.Caller.UserID, body.Caller.KeyHash, body.Caller.EndUserID)
 	if fromApplication {
