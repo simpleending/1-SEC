@@ -30,7 +30,7 @@ func TestSeenDevicesAreComparedWithAdvisories(t *testing.T) {
 	}
 	tell("10.0.0.1", "Acme", "PLC 9", "1.0")
 	tell("10.0.0.2", "Acme", "PLC 9", "1.1")
-	tell("10.0.0.3", "Acme", "PLC 9 rev B", "1.0") // a similar name is a hint only
+	tell("10.0.0.3", "Acme", "PLC-9", "1.0") // a similar name is a hint only
 	tell("10.0.0.4", "Acme", "PLC 9", "")
 	look(1, "first reading")
 	alert := cp.ofType("device_advisory_match")[0]

@@ -268,6 +268,7 @@ T1574.001|enterprise|Hijack Execution Flow: DLL
 T1574.006|enterprise|Hijack Execution Flow: Dynamic Linker Hijacking
 T1578|enterprise|Modify Cloud Compute Infrastructure
 T1583.001|enterprise|Acquire Infrastructure: Domains
+T1584.002|enterprise|Compromise Infrastructure: DNS Server
 T1585|enterprise|Establish Accounts
 T1588.004|enterprise|Obtain Capabilities: Digital Certificates
 T1595.001|enterprise|Active Scanning: Scanning IP Blocks

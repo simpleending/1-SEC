@@ -152,6 +152,7 @@ Good to know:
 
 - Turn on `ja3-fingerprints` and `ja4-fingerprints` in `suricata.yaml` (both in Zeek need an add-on) if you want those fingerprints in the events and compared with your threat lists.
 - 1-SEC does not keep web addresses, because they can contain secrets. It keeps the name of the server.
+- Large uploads are judged only after the engine has run for 24 hours without a restart, because it first learns where your computers usually send much. An upload counts from 5 GB a day to one place.
 - Suricata must log DNS questions, not only answers. This is its default.
 - For certificates that no known authority signed, Zeek must load `protocols/ssl/validate-certs`. The usual `local.zeek` does. 1-SEC tells each server once in 30 days as LOW, and only when the computer went on with it. Servers inside your network are left out, because companies have their own authority. TLS 1.3 hides the certificate, so this works only for older connections. A server that forgets to send a part of its proof looks the same.
 - If 1-SEC reads the sign-ins of a server already, for example from Windows, and Zeek sees the same wrong passwords, both are counted.

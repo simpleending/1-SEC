@@ -2,7 +2,8 @@
 
 STARTTLS on port 587 and TLS on connect on port 465, both with a private CA.
 Every address is a local mailbox of this computer, and Postfix is told to send
-nothing anywhere else. Needs root, postfix, dovecot-core, openssl, ONESEC_BIN.
+nothing anywhere else. For the daily report the clock of this computer is put
+forward. Needs root, postfix, dovecot-core, openssl, ONESEC_BIN.
 """
 import email
 import email.policy
@@ -251,6 +252,35 @@ def offline(ca):
               f"Postfix down and the engine restarted: {len(messages('ops'))} message with the waiting alert")
 
 
+def report(ca):
+    """Runs last: Dovecot does not like a clock that goes back."""
+    empty()
+    hour = (time.localtime().tm_hour + 2) % 24
+    engine = engine_with("report", [output("mail", 587, ("ops",), ca, min_severity="critical", report="daily", report_hour=hour)])
+    with engine:
+        engine.raise_alerts(3, "high")
+        engine.raise_alerts(2, "medium")
+        time.sleep(65)  # the engine looks once a minute
+        early = len(messages("ops"))
+        now = time.localtime()
+        ahead = 7200 - (now.tm_min * 60 + now.tm_sec) + 60
+        sh("timedatectl", "set-ntp", "false")
+        sh("date", "-s", f"@{int(time.time()) + ahead}")
+        try:
+            got("ops", 1, 150)
+            time.sleep(65)
+            mails = messages("ops")
+            text = mails[0].get_content() if mails else ""
+            counted = {level: int(n) for level, n in re.findall(r"^(CRITICAL|HIGH|MEDIUM|LOW|INFO) +(\d+)", text, re.M)}
+            stored = {}
+            for a in engine.alerts():
+                stored[a["severity"]] = stored.get(a["severity"], 0) + 1
+            check(f"{ROW}-report", early == 0 and len(mails) == 1 and "Report of" in mails[0]["Subject"] and counted == stored and "Marked file high: 3 times" in text and "Marked file medium: 2 times" in text,
+                  f"before {hour}:00 {early} messages, after it {len(mails)}; subject {mails[0]['Subject'] if mails else None!r}; counts {counted}, in the engine {stored}")
+        finally:
+            sh("date", "-s", f"@{int(time.time()) - ahead}")
+
+
 def main():
     os.makedirs(WORK, exist_ok=True)
     ca, cert, key = make_ca(WORK)
@@ -258,7 +288,7 @@ def main():
     print(f"server: Postfix {sh('postconf', '-h', 'mail_version').stdout.strip()}, Dovecot {sh('dovecot', '--version').stdout.strip()}", flush=True)
     setup(cert, key)
     try:
-        for part in (grouping, hostile, password, offline):
+        for part in (grouping, hostile, password, offline, report):
             try:
                 part(*((ca, other_ca) if part is grouping else (ca,)))
             except Exception as error:  # one part must not hide the others

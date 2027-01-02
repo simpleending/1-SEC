@@ -4,7 +4,7 @@ name: Real network logs
 
 on:
   push:
-    branches: ["feat/v*", "test/real-network"]
+    branches: ["feat/v*", "test/build-signins", "test/real-network"]
 
 permissions:
   contents: read
@@ -15,11 +15,17 @@ concurrency:
 
 jobs:
   network-logs:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [usual, hidden, upload]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       # Zeek 8.0.6, the official image
       ZEEK_IMAGE: zeek/zeek@sha256:f0582e7ba4a81fb55145fc03eddb6aefe70dbceee1d47df69f9bb781be952f6d
+      # Suricata 8.0.9, the image that its makers point to
+      SURICATA_IMAGE: jasonish/suricata@sha256:d9c4e269b2b461f7dad9a4a69ca5d94e41abaa05524e48e2aac3f837b1a169e4
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -33,10 +39,11 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends suricata=1:7.0.3-1build3 softflowd=1.1.0-1build2 \
-            bind9-dnsutils dnsmasq-base ethtool nmap rsyslog ufw
+            bind9-dnsutils dnsmasq-base ethtool nmap rsyslog ufw iodine tcpdump tshark
           sudo systemctl stop suricata softflowd || true
           dpkg-query -W suricata softflowd dnsmasq-base nmap rsyslog ufw iptables
           sudo modprobe xt_LOG || sudo apt-get install -y -q "linux-modules-extra-$(uname -r)"
           docker pull -q "$ZEEK_IMAGE"
+          docker pull -q "$SURICATA_IMAGE"
       - name: Firewall logs, Suricata, Zeek and NetFlow
-        run: sudo env "PATH=$PATH" GITHUB_ACTIONS=true ZEEK_IMAGE="$ZEEK_IMAGE" ONESEC_BIN="$PWD/1sec" python3 tests/real/network_logs.py
+        run: sudo env "PATH=$PATH" GITHUB_ACTIONS=true ZEEK_IMAGE="$ZEEK_IMAGE" SURICATA_IMAGE="$SURICATA_IMAGE" ONESEC_BIN="$PWD/1sec" python3 tests/real/network_logs.py ${{ matrix.part }}

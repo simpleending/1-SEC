@@ -17,6 +17,28 @@ The local open-source engine runs without a purchase or cloud connection. After 
 
 `GEMINI_API_KEY` is an optional model-provider credential, not a dashboard or local-engine access key. A key alone does not opt in; legacy Gemini requires an explicit `legacy_gemini: true`, one reviewed project credential, and a restart. Keep all keys in protected environment/configuration, never in public browser code, source control or query-string URLs. Use HTTPS for networked APIs and retain the engine's loopback bind unless deliberately configuring protected remote access.
 
+### A key for each person, and a record of what they did
+
+With `operators.enabled: true`, an administrator gives each person a key with a role. The key is shown once and ends after 90 days, or on a day that you choose within a year:
+
+```bash
+curl -X POST http://127.0.0.1:1780/api/v1/operators -H "Authorization: Bearer $ONESEC_API_KEY" \
+  -d '{"id":"anna","role":"analyst"}'
+```
+
+| Role | May |
+|---|---|
+| `viewer` | See alerts and the state |
+| `analyst` | Also handle alerts and incidents, and search events |
+| `responder` | Also approve, block and undo |
+| `sensor_manager` | See, and enroll sensors |
+| `integration` | See, and send events |
+| `administrator` | Everything |
+
+`POST /api/v1/operators/anna/revoke` ends a key at once. When everybody has one, set `operators.require_named: true`, and shared keys stop working. [All calls](security-updates/2026-11-05-v0.4.31.md).
+
+The optional `audit` record says who changed what, and sends it to `1sec audit-collector` on another computer. Each entry holds the hash of the one before, so a missing or changed one is noticed. It counts refused calls, and holds no keys. With `require_remote_ack: true` (the default), a change is refused while the other computer cannot be reached. [How to set it up](security-updates/2026-11-05-v0.4.32.md).
+
 ## Start a local engine with API access
 
 Use `1sec setup` for guided configuration, or supply a strong random local write key before starting the engine. The shell examples below use Bash; set the same environment variable in your service or operating system when deploying.
@@ -104,6 +126,36 @@ curl -H "Authorization: Bearer $ONESEC_API_KEY" --data-binary @/var/log/auth.log
 - **What it reads:** plain lines, syslog, one JSON record per line, or a JSON list. From JSON it takes the text in `log`, `message`, `MESSAGE`, `msg` or `line`, and the computer and program beside it. The lines are judged like those of the syslog receiver.
 - **Cloud records:** add `?format=json` for CloudTrail and the other formats of the [`json` collector](#cloud-and-kubernetes-audit-logs). Without it, a line that looks like such a record stays plain text, because any program can write one.
 - **Limits:** 1 MiB and 5,000 lines in a request, no compression. The answer counts `accepted` and `skipped` lines. After a 503 the answer says how many lines were taken; sending all of them again repeats those.
+- **Vector:** its usual batches are larger than the limit, so set `batch`. The key stands alone in the file `/etc/vector/keys/onesec`:
+
+  ```yaml
+  secret:
+    keys: {type: directory, path: /etc/vector/keys}
+  sinks:
+    onesec:
+      type: http
+      inputs: [auth]          # the name of your source
+      uri: http://127.0.0.1:1780/api/v1/events/lines
+      auth: {strategy: bearer, token: "SECRET[keys.onesec]"}
+      encoding: {codec: json}
+      batch: {max_bytes: 900000, max_events: 5000}
+  ```
+
+- **Fluent Bit:** use its `http` output, with the key in the environment:
+
+  ```yaml
+  pipeline:
+    outputs:
+      - name: http
+        match: "*"
+        host: 127.0.0.1
+        port: 1780
+        uri: /api/v1/events/lines
+        format: json_lines
+        header:
+          - Authorization Bearer ${ONESEC_API_KEY}
+  ```
+
 - **Key:** it needs a write key or an operator with the role `integration`. Alerts from these lines never block anything by themselves. Use TLS when the sender is another computer.
 
 ## Connect existing logs or write a collector
@@ -313,7 +365,7 @@ Refused and accepted sign-ins then raise the same alerts as those of SSH: guessi
 - **Two records of one sign-in:** PAM writes refused sign-ins to `auth.log` too. If you read both files, such a refusal counts twice.
 - **In the systemd journal:** name the server at the [`journald` source](#sign-ins-from-the-systemd-journal).
 - **Not read:** the CSV and JSON logs of PostgreSQL, and WireGuard, which writes no sign-ins.
-- **Tested** with lines from the documentation and the source code of each server. `tests/real/server_signins.py` checks PostgreSQL, MySQL, MariaDB, Dovecot and Postfix with the real programs.
+- **Tested** with lines from the documentation and the source code of each server. `tests/real/server_signins.py` checks PostgreSQL, MySQL, MariaDB, Dovecot, Postfix and OpenVPN with the real programs.
 
 ### The event logs of Windows
 

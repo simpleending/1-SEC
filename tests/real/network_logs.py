@@ -15,7 +15,17 @@ scan runs inside that namespace against this runner only.
 4. Wrong passwords from an IPv6 network lead to a real block that is longer the
    second time and is on the list for other firewalls.
 
-Needs root on a CI runner, docker, and ONESEC_BIN and ZEEK_IMAGE.
+With "hidden" as argument, other traffic runs past Suricata 8, Zeek and softflowd:
+a call to one server every ten seconds, one port on 30 computers, 27 ports of one
+computer over some minutes, a tunnel through name lookups (iodine), and a program
+whose TLS fingerprint is on a list. tshark says what the fingerprint is. Beside it,
+a person opens pages at irregular times, and nothing may be said about that.
+
+With "upload", the clock is put a day forward, because the engine learns for a day
+where much is sent. Then one computer sends 5.4 GB to one place and 1 GB to another.
+
+Needs root on a CI runner, docker, ONESEC_BIN and ZEEK_IMAGE, and for the second
+part SURICATA_IMAGE, iodine and tshark.
 """
 import datetime
 import http.server
@@ -40,6 +50,7 @@ os.chmod(WORK, 0o755)
 HERE, OFFICE = "10.66.0.1", "10.66.0.2"               # inside
 PUBLIC, SCANNER = "203.0.113.1", "203.0.113.77"       # from the internet
 SCANNER2, INNOCENT = "203.0.113.78", "198.51.100.99"
+QUIET, SLOW = "10.66.0.3", "10.66.0.4"
 SERIOUS = ("MEDIUM", "HIGH", "CRITICAL")
 RUNNING = []
 
@@ -110,7 +121,7 @@ def network():
         sh("ip", "addr", "add", address + "/24", "dev", "lab0")
     sh("ip", "link", "set", "lab0", "up")
     office("ip", "link", "set", "lo", "up")
-    for address in (OFFICE, SCANNER, SCANNER2):
+    for address in (OFFICE, QUIET, SLOW, SCANNER, SCANNER2):
         office("ip", "addr", "add", address + "/24", "dev", "lab1")
     office("ip", "link", "set", "lab1", "up")
     for end, run in (("lab0", sh), ("lab1", office)):  # packets on the cable look like those on a real one
@@ -168,7 +179,7 @@ def servers():
             server.socket = wrap.wrap_socket(server.socket, server_side=True)
         threading.Thread(target=server.serve_forever, daemon=True).start()
     background("dnsmasq", "--keep-in-foreground", "--bind-interfaces", "--listen-address=" + HERE, "--no-resolv", "--no-hosts",
-               "--address=/shop.example/" + HERE, "--local=/com/")
+               "--address=/shop.example/" + HERE, "--local=/com/", "--server=/tunnel.example/127.0.0.1#5354")
     if not wait(lambda: HERE in office("dig", "@" + HERE, "+short", "+time=1", "+tries=1", "shop.example", check_exit=False).stdout, 20):
         raise RuntimeError("the name server does not answer: " + text(os.path.join(WORK, "dnsmasq.log")))
 
@@ -231,19 +242,24 @@ event http_request(c: connection, method: string, original_URI: string, unescape
     return folder
 
 
+def netflow(version):
+    """softflowd on the cable, and the source that reads it."""
+    os.makedirs("/run/softflowd", exist_ok=True)
+    port = udp_port()
+    name = os.path.join(WORK, "softflowd" + version)
+    process, log = background("softflowd", "-d", "-i", "lab0", "-v", version, "-n", f"127.0.0.1:{port}", "-p", name + ".pid", "-c", name + ".ctl",
+                              *(word for limit in ("maxlife=60", "general=10", "tcp=10", "tcp.rst=5", "tcp.fin=5", "udp=10", "expint=5") for word in ("-t", limit)),
+                              log=f"softflowd{version}.log")
+    time.sleep(1)
+    if process.poll() is not None:
+        raise RuntimeError("softflowd ended: " + text(log)[-800:])
+    return {"type": "netflow", "listen": f"127.0.0.1:{port}", "senders": ["127.0.0.1"]}
+
+
 def sensors():
     sources = {"Suricata": {"type": "suricata", "log_path": suricata()}, "Zeek": {"type": "zeek", "log_path": zeek()}}
-    os.makedirs("/run/softflowd", exist_ok=True)
     for version in ("5", "9", "10"):
-        port = udp_port()
-        sources["NetFlow " + version] = {"type": "netflow", "listen": f"127.0.0.1:{port}", "senders": ["127.0.0.1"]}
-        name = os.path.join(WORK, "softflowd" + version)
-        process, log = background("softflowd", "-d", "-i", "lab0", "-v", version, "-n", f"127.0.0.1:{port}", "-p", name + ".pid", "-c", name + ".ctl",
-                                  *(word for limit in ("maxlife=60", "general=10", "tcp=10", "tcp.rst=5", "tcp.fin=5", "udp=10", "expint=5") for word in ("-t", limit)),
-                                  log=f"softflowd{version}.log")
-        time.sleep(1)
-        if process.poll() is not None:
-            raise RuntimeError("softflowd ended: " + text(log)[-800:])
+        sources["NetFlow " + version] = netflow(version)
 
     engines = {name: engine("sensor" + str(i), [source]) for i, (name, source) in enumerate(sources.items())}
     try:
@@ -294,6 +310,184 @@ def sensors():
         for process in RUNNING:
             if os.path.basename(process.args[0]) in ("suricata", "softflowd"):
                 process.send_signal(signal.SIGINT)
+
+
+def suricata8():
+    """Ubuntu's Suricata is older and knows no JA4."""
+    folder = os.path.join(WORK, "suricata8")
+    os.makedirs(folder)
+    os.chmod(folder, 0o777)
+    open(os.path.join(WORK, "none.rules"), "w").close()
+    sh("docker", "run", "-d", "--name", "lab-suricata", "--network", "host", "--cap-add", "NET_ADMIN", "--cap-add", "NET_RAW", "--cap-add", "SYS_NICE",
+       "-v", f"{folder}:/var/log/suricata", "-v", f"{WORK}/none.rules:/none.rules:ro", os.environ["SURICATA_IMAGE"],
+       "-i", "lab0", "-k", "none", "-S", "/none.rules", "--set", "app-layer.protocols.tls.ja3-fingerprints=yes", "--set", "app-layer.protocols.tls.ja4-fingerprints=yes", timeout=300)
+    if not wait(lambda: "Engine started" in text(os.path.join(folder, "suricata.log")), 90):
+        done = sh("docker", "logs", "lab-suricata", check_exit=False)
+        raise RuntimeError("Suricata 8 did not start: " + (done.stdout + done.stderr)[-1500:])
+    return os.path.join(folder, "eve.json")
+
+
+def odd_program():
+    """A TLS client that offers one old cipher, so its fingerprint is its own."""
+    office("curl", "-sS", "-m", "5", "-o", "/dev/null", "--tls-max", "1.2", "--ciphers", "ECDHE-RSA-AES128-GCM-SHA256", "--cacert", os.path.join(WORK, "ca.pem"),
+           "--interface", OFFICE, "--resolve", f"shop.example:8443:{HERE}", "https://shop.example:8443/")
+
+
+def fingerprints(client):
+    """What tshark says about the hello of this client."""
+    packets = os.path.join(WORK, "hello.pcap")
+    if os.path.exists(packets):
+        os.remove(packets)
+    catch = subprocess.Popen(["tcpdump", "-i", "lab0", "-U", "-w", packets, "tcp port 8443"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(2)
+    client()
+    time.sleep(2)
+    catch.terminate()
+    catch.wait(10)
+    rows = sh("tshark", "-r", packets, "-d", "tcp.port==8443,tls", "-Y", "tls.handshake.type == 1", "-T", "fields", "-e", "tls.handshake.ja3", "-e", "tls.handshake.ja4").stdout.split("\n")
+    ja3, ja4 = rows[0].split("\t")
+    return ja3, ja4
+
+
+def hidden():
+    """Traffic that wants to stay unseen, beside the one of an ordinary person."""
+    computers = [f"10.66.0.{i}" for i in range(100, 130)]
+    for address in computers:
+        sh("ip", "addr", "add", address + "/24", "dev", "lab0")
+    ja3, ja4 = fingerprints(odd_program)
+    usual = fingerprints(browse)
+    check(f"{ROW} tshark", len(ja3) == 32 and ja4.startswith("t12") and ja3 != usual[0] and ja4 != usual[1], f"the odd program is {ja3} and {ja4}, an ordinary one {usual}")
+    lists = {}
+    for name, mark in (("JA3", ja3), ("JA4", ja4)):
+        lists[name] = os.path.join(WORK, name + ".txt")
+        with open(lists[name], "w") as f:
+            f.write(mark + "\n")
+
+    sources = {"Suricata": {"type": "suricata", "log_path": suricata8()}, "Zeek": {"type": "zeek", "log_path": zeek()}, "NetFlow": netflow("10")}
+    engines = {name: engine("hidden" + str(i), [source]) for i, (name, source) in enumerate(sources.items())}
+    for name in lists:
+        e = engines[name] = engine("list" + name, [sources["Suricata"]])
+        e.config["modules"]["network_guardian"]["settings"] = {"threat_feed": {"files": [lists[name]]}}
+    tunnel, stop = [], threading.Event()
+    try:
+        for e in engines.values():
+            e.start()
+
+        def person():  # opens a page when it is needed
+            for pause in (2, 14, 3, 27, 5, 9, 1, 19, 4, 12, 31, 2, 7):
+                office("curl", "-sS", "-m", "5", "-o", "/dev/null", "--interface", QUIET, f"http://{PUBLIC}:8080/", check_exit=False)
+                if stop.wait(pause):
+                    return
+
+        scan(HERE, SLOW, ",".join(str(20 + 7 * i) for i in range(13)))
+        first = time.monotonic()
+        reader = threading.Thread(target=person, daemon=True)
+        reader.start()
+        for i in range(60):
+            office("dig", "@" + HERE, "+short", "+time=1", "+tries=1", f"img-{i}.shop.example", check_exit=False)
+            browse()
+        for name, e in engines.items():
+            found = serious(e)
+            check(f"{ROW} {name} quiet before", wait(lambda e=e: lines(e), 60, 2) and not found, f"a person at work, 13 knocks: {brief(found)}")
+
+        for _ in range(12):
+            began = time.monotonic()
+            office("curl", "-sS", "-m", "5", "-o", "/dev/null", "--interface", OFFICE, f"http://{PUBLIC}:8080/check-in")
+            time.sleep(max(0, 10 - (time.monotonic() - began)))
+        for name in ("Suricata", "Zeek", "NetFlow"):
+            expect_one(f"{name} on a timer", lambda e=engines[name]: [a for a in e.alerts("network_guardian", "c2_beaconing") if OFFICE in a["description"]],
+                       "a call to one server every ten seconds", "HIGH", 90)
+
+        office("nmap", "-n", "-Pn", "-sS", "-T4", "--max-retries", "1", "-e", "lab1", "-S", OFFICE, "-p", "445", *computers, timeout=120)
+        for name in ("Suricata", "Zeek", "NetFlow"):
+            expect_one(f"{name} one port", lambda e=engines[name]: scans(e, "horizontal_scan", OFFICE), "port 445 on 30 computers", "HIGH")
+
+        for _ in range(3):
+            odd_program()
+        for name in lists:
+            expect_one(f"{name} on a list", lambda e=engines[name]: e.alerts("network_guardian", "threat_feed_match"), f"the {name} of one program is on a list", "MEDIUM", 60)
+
+        tunnel.append(background("iodined", "-f", "-c", "-P", "lab", "-l", "127.0.0.1", "-p", "5354", "10.99.0.1/24", "t.tunnel.example")[0])
+        time.sleep(1)
+        tunnel.append(background("ip", "netns", "exec", "office", "iodine", "-f", "-r", "-P", "lab", HERE, "t.tunnel.example", log="iodine.log")[0])
+        if not wait(lambda: office("ping", "-c", "1", "-W", "2", "10.99.0.1", check_exit=False).returncode == 0, 60, 1):
+            raise RuntimeError("the tunnel does not work: " + text(os.path.join(WORK, "iodine.log"))[-800:] + text(os.path.join(WORK, "iodined.log"))[-400:])
+        for _ in range(5):
+            office("curl", "-sS", "-m", "60", "-o", "/dev/null", "http://10.99.0.1:8080/", check_exit=False)
+        for name in ("Suricata", "Zeek"):
+            expect_one(f"{name} tunnel", lambda e=engines[name]: [a for a in e.alerts("network_guardian", "dns_tunneling") if "tunnel.example" in a["description"]],
+                       "web pages through name lookups", "CRITICAL", 90)
+
+        time.sleep(max(0, 450 - (time.monotonic() - first)))  # a scan within five minutes would be the fast kind
+        scan(HERE, SLOW, ",".join(str(20 + 7 * i) for i in range(13, 27)))
+        for name in ("Suricata", "Zeek", "NetFlow"):
+            expect_one(f"{name} slow scan", lambda e=engines[name]: scans(e, "slow_port_scan", SLOW), "27 ports in two visits", "MEDIUM")
+            check(f"{ROW} {name} not the fast kind", not scans(engines[name], "vertical_scan", SLOW), "a slow scan is told as one")
+        stop.set()
+        for name, e in engines.items():
+            about = [a for a in serious(e) if QUIET in a["description"] or "shop.example" in a["description"]]
+            check(f"{ROW} {name} quiet beside it", not about, f"the person at work: {brief(about)}; all: {brief(serious(e))}")
+    finally:
+        stop.set()
+        for e in engines.values():
+            e.stop()
+        for process in tunnel:
+            process.terminate()
+        sh("docker", "rm", "-f", "lab-zeek", "lab-suricata", check_exit=False)
+
+
+def sink():
+    """A server that takes everything and throws it away."""
+    door = socket.create_server(("0.0.0.0", 8090), backlog=8)
+
+    def swallow(client):
+        with client:
+            while client.recv(1 << 20):
+                pass
+
+    while True:
+        threading.Thread(target=swallow, args=(door.accept()[0],), daemon=True).start()
+
+
+def upload():
+    threading.Thread(target=sink, daemon=True).start()
+    sh("ip", "addr", "add", "192.0.2.1/24", "dev", "lab0")  # another network on the internet
+    office("ip", "route", "add", "192.0.2.0/24", "dev", "lab1")
+    sources = {"Suricata": {"type": "suricata", "log_path": suricata8()}, "Zeek": {"type": "zeek", "log_path": zeek()}, "NetFlow": netflow("10")}
+    engines = {name: engine("upload" + str(i), [source]) for i, (name, source) in enumerate(sources.items())}
+    moved = 0
+
+    def send_out(address, megabytes):  # 50 MB a second, so that the sensors keep up
+        office("python3", "-c", f"""
+import socket, time
+s, block, began = socket.create_connection(({address!r}, 8090), 10, ({OFFICE!r}, 0)), bytes(5 << 20), time.monotonic()
+for i in range({megabytes // 5}):
+    s.sendall(block)
+    time.sleep(max(0, began + i / 10 - time.monotonic()))
+s.close()
+""", timeout=400)
+
+    try:
+        for e in engines.values():
+            e.start()
+        browse()
+        sh("timedatectl", "set-ntp", "false")
+        sh("date", "-s", f"@{int(time.time()) + 90000}")
+        moved = 90000
+        browse()
+        send_out("192.0.2.1", 1000)
+        send_out(PUBLIC, 5500)
+        for name, e in engines.items():
+            expect_one(f"{name} large upload", lambda e=e: e.alerts("network_guardian", "large_upload"), "5.4 GB to one place and 1 GB to another", "MEDIUM")
+            got = e.alerts("network_guardian", "large_upload")
+            check(f"{ROW} {name} the right place", got and OFFICE in got[0]["description"] and "203.0.0.0/16" in got[0]["description"], got[0]["description"][:160] if got else "no alert")
+            check(f"{ROW} {name} nothing else", serious(e) == got, brief(serious(e)))
+    finally:
+        for e in engines.values():
+            e.stop()
+        if moved:
+            sh("date", "-s", f"@{int(time.time()) - moved}")
+        sh("docker", "rm", "-f", "lab-zeek", "lab-suricata", check_exit=False)
 
 
 LOG_RULE = ("INPUT", "-i", "lab0", "-p", "tcp", "--syn", "-m", "multiport", "!", "--dports", "8080,8443")
@@ -421,6 +615,12 @@ def body():
     try:
         network()
         servers()
+        if "hidden" in sys.argv[1:]:
+            hidden()
+            return
+        if "upload" in sys.argv[1:]:
+            upload()
+            return
         sensors()
         firewall()
         longer_blocks()

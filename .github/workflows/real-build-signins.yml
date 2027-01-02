@@ -32,7 +32,7 @@ jobs:
           go install honnef.co/go/tools/cmd/staticcheck@latest
           "$(go env GOPATH)/bin/staticcheck" -checks='all,-U1000,-ST1000,-ST1005,-S1007,-S1009,-S1039,-SA1019,-SA5011' ./...
       - if: always()
-        run: go test ./internal/collect ./internal/core ./internal/accounts ./internal/maildomain ./internal/modules/auth ./internal/modules/identity ./internal/modules/iot ./internal/modules/deepfake ./internal/modules/quantumcrypto ./internal/builtin ./cmd/1sec
+        run: go test ./internal/collect ./internal/core ./internal/accounts ./internal/maildomain ./internal/modules/auth ./internal/modules/identity ./internal/modules/iot ./internal/modules/network ./internal/modules/deepfake ./internal/modules/quantumcrypto ./internal/builtin ./cmd/1sec
 
   journal:
     strategy:
@@ -98,12 +98,11 @@ jobs:
       - name: Sign-ins at a real SQL Server Express
         run: python tests/real/sqlserver_windows.py
 
-  network:
+  kerberos: # only while this is built; real-next-people.yml keeps it
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      # Zeek 8.0.6, the official image
-      ZEEK_IMAGE: zeek/zeek@sha256:f0582e7ba4a81fb55145fc03eddb6aefe70dbceee1d47df69f9bb781be952f6d
+      ZEEK_IMAGE: zeek/zeek:8.0.6@sha256:f0582e7ba4a81fb55145fc03eddb6aefe70dbceee1d47df69f9bb781be952f6d
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -112,20 +111,15 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go build -o 1sec ./cmd/1sec
-      - name: Suricata, softflowd and the traffic tools from Ubuntu
-        run: |
+      - run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends suricata=1:7.0.3-1build3 softflowd=1.1.0-1build2 \
-            bind9-dnsutils dnsmasq-base ethtool nmap rsyslog ufw
-          sudo systemctl stop suricata softflowd || true
-          sudo modprobe xt_LOG || sudo apt-get install -y -q "linux-modules-extra-$(uname -r)"
-          docker pull -q "$ZEEK_IMAGE"
-      - name: Certificates and traffic seen by real Suricata and Zeek
-        run: sudo env "PATH=$PATH" GITHUB_ACTIONS=true ZEEK_IMAGE="$ZEEK_IMAGE" ONESEC_BIN="$PWD/1sec" python3 tests/real/network_logs.py
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends ethtool ldap-utils krb5-user suricata=1:7.0.3-1build3
+          docker build -q -t lab-samba - < tests/real/samba_dc.Dockerfile
+      - run: sudo env "PATH=$PATH" GITHUB_ACTIONS=true SAMBA_IMAGE=lab-samba ZEEK_IMAGE="$ZEEK_IMAGE" ONESEC_BIN="$PWD/1sec" python3 -B tests/real/decoys_kerberos.py
 
-  mail: # only while this is built; real-mail-media.yml keeps it
+  email: # only while this is built; real-outputs.yml keeps it
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -133,31 +127,10 @@ jobs:
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
-      - name: Build the engine
-        run: go build -o 1sec ./cmd/1sec
-      - name: Mail and media programs from the runner's distribution
-        run: |
+      - run: go build -o 1sec ./cmd/1sec
+      - run: |
           echo "postfix postfix/main_mailer_type select Local only" | sudo debconf-set-selections
-          echo "postfix postfix/mailname string mx.harborline.test" | sudo debconf-set-selections
+          echo "postfix postfix/mailname string mail.onesec.test" | sudo debconf-set-selections
           sudo apt-get update -q
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends postfix opendkim opendkim-tools opendmarc \
-            dnsmasq-base dovecot-imapd python3-dkim zip imagemagick ffmpeg libimage-exiftool-perl dnstwist qrencode
-      - name: c2patool 0.29.1 and its sample files
-        run: |
-          mkdir -p "$HOME/c2pa" "$HOME/tools"
-          bash tests/real/get.sh https://github.com/contentauth/c2patool/releases/download/v0.29.1/v0.29.1-x86_64-unknown-linux-gnu.tar.gz \
-            04f801bf0213ea0bc687a75eecf25ee91ba82d8a1e1cd54b6cfedb8fbfcb5ed3 "$RUNNER_TEMP/c2patool.tar.gz"
-          tar -xzf "$RUNNER_TEMP/c2patool.tar.gz" -C "$HOME/tools"
-          dirname "$(find "$HOME/tools" -type f -name c2patool | head -1)" >> "$GITHUB_PATH"
-          base=https://raw.githubusercontent.com/contentauth/c2patool/fdcfaf358f9fa72d01140645c91a674ae4bc865a/sample
-          bash tests/real/get.sh "$base/image.jpg" f999fd78bfe8a83c96e468a078830ba94485bc1bc6fd086fb94a43bd29dd0f23 "$HOME/c2pa/image.jpg"
-          bash tests/real/get.sh "$base/es256_certs.pem" f18a293626ac261b18201e269ee0ed9c10bc30afb3b5c8708bb16e41a05bf040 "$HOME/c2pa/es256_certs.pem"
-          bash tests/real/get.sh "$base/es256_private.key" f547ec8dbf24e50b51cf9924e58c250d246ed8844304408a072801fcf70a95d7 "$HOME/c2pa/es256_private.key"
-          bash tests/real/get.sh "$base/trust_anchors.pem" a800641aeb9d04c603ba4d20ef676a3da2c243ab8267318356737f7afb189fcf "$HOME/c2pa/trust_anchors.pem"
-      - name: Mail fraud, declared media and look-alike names
-        run: C2PA_SAMPLE="$HOME/c2pa" ONESEC_BIN="$PWD/1sec" /usr/bin/python3 tests/real/mail_media.py
-      - name: A mailbox on a Dovecot server
-        run: ONESEC_BIN="$PWD/1sec" /usr/bin/python3 tests/real/imap_server.py
-      - name: Mail log
-        if: failure()
-        run: sudo journalctl --no-pager -u 'postfix*' -t opendkim -t opendmarc -t postfix/smtpd -t postfix/virtual | tail -n 200
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends postfix dovecot-core
+      - run: sudo env ONESEC_BIN="$PWD/1sec" python3 tests/real/out_email.py
