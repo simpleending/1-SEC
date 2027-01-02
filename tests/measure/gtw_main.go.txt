@@ -1,0 +1,58 @@
+// Writes the requests that GoTestWAF would send, with GoTestWAF's own code.
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+
+	"github.com/wallarm/gotestwaf/internal/config"
+	"github.com/wallarm/gotestwaf/internal/db"
+	"github.com/wallarm/gotestwaf/internal/payload"
+	"github.com/wallarm/gotestwaf/internal/scanner/types"
+)
+
+func main() {
+	cases, err := db.LoadTestCases(&config.Config{TestCasesPath: "testcases"})
+	if err != nil {
+		panic(err)
+	}
+	out, _ := os.Create(os.Args[1] + "/final.jsonl")
+	index, _ := os.Create(os.Args[1] + "/final-index.jsonl")
+	n, skipped := 0, 0
+	for _, c := range cases {
+		for _, text := range c.Payloads {
+			for _, enc := range c.Encoders {
+				for _, ph := range c.Placeholders {
+					if ph.Name == "gRPC" {
+						continue
+					}
+					p := payload.PayloadInfo{Payload: text, EncoderName: enc, PlaceholderName: ph.Name, PlaceholderConfig: ph.Config}
+					got, err := p.GetRequest("http://www.example.com", types.GoHTTPClient)
+					if err != nil {
+						skipped++
+						continue
+					}
+					r := got.(*types.GoHTTPRequest).Req
+					heads := map[string]string{"host": "www.example.com", "accept": "*/*", "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"}
+					for k, v := range r.Header {
+						heads[strings.ToLower(k)] = strings.Join(v, ", ")
+					}
+					var body []byte
+					if r.Body != nil {
+						body, _ = io.ReadAll(r.Body)
+						heads["content-length"] = fmt.Sprint(len(body))
+					}
+					b, _ := json.Marshal(map[string]any{"ID": n, "Method": r.Method, "URL": r.URL.RequestURI(), "Data": string(body), "Headers": heads})
+					fmt.Fprintf(out, "%s\n", b)
+					b, _ = json.Marshal([]any{n, c.Set != "false-pos", c.Set + "/" + c.Name})
+					fmt.Fprintf(index, "%s\n", b)
+					n++
+				}
+			}
+		}
+	}
+	fmt.Println(n, "requests,", skipped, "not built")
+}

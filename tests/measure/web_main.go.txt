@@ -1,0 +1,115 @@
+// Runs 1-SEC's request checks on requests, one JSON object a line.
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strconv"
+	"sync"
+
+	"github.com/1sec-project/1sec/internal/core"
+	"github.com/1sec-project/1sec/internal/modules/apifortress"
+	"github.com/1sec-project/1sec/internal/modules/injection"
+	"github.com/rs/zerolog"
+)
+
+type request struct {
+	ID                int
+	Method, URL, Data string
+	Headers           map[string]string
+}
+type result struct {
+	ID       int
+	Inj, API int
+	Why      []string `json:",omitempty"`
+}
+
+func workers() int {
+	if n, err := strconv.Atoi(os.Getenv("WORKERS")); err == nil {
+		return n
+	}
+	return 2
+}
+
+func main() {
+	zerolog.SetGlobalLevel(zerolog.Disabled)
+	in, _ := os.Open(os.Args[1])
+	out, _ := os.Create(os.Args[2])
+	w := bufio.NewWriter(out)
+	lines := make(chan []byte, 64)
+	var lock sync.Mutex
+	var group sync.WaitGroup
+	for range workers() {
+		group.Go(func() {
+			var got result
+			p := core.NewAlertPipeline(zerolog.Nop(), 64)
+			p.AddHandler(func(a *core.Alert) {
+				level := int(a.Severity)
+				if a.Module == injection.ModuleName {
+					got.Inj = max(got.Inj, level)
+				} else {
+					got.API = max(got.API, level)
+				}
+				got.Why = append(got.Why, fmt.Sprint(level, " ", a.Title))
+			})
+			cfg := core.DefaultConfig()
+			one, two := injection.New(), apifortress.New()
+			if one.Start(context.Background(), nil, p, cfg) != nil || two.Start(context.Background(), nil, p, cfg) != nil {
+				panic("start")
+			}
+			for line := range lines {
+				var r request
+				if err := json.Unmarshal(line, &r); err != nil {
+					panic(err)
+				}
+				got = result{ID: r.ID}
+				e := core.NewSecurityEvent("external", "http_request", core.SeverityInfo, "Application request observed")
+				e.SourceIP = fmt.Sprintf("100.%d.%d.%d", 64+r.ID>>16&63, r.ID>>8&255, r.ID&255)
+				e.Details["method"], e.Details["path"] = r.Method, r.URL
+				headers := map[string]any{}
+				for k, v := range r.Headers {
+					headers[k] = v
+					switch k {
+					case "content-type":
+						e.Details["content_type"] = v
+					case "user-agent":
+						e.UserAgent = v
+					}
+				}
+				e.Details["headers"] = headers
+				if r.Data != "" {
+					e.Details["body"] = r.Data
+				}
+				_ = one.HandleEvent(e)
+				_ = two.HandleEvent(e)
+				if os.Getenv("NAMES") != "" && max(got.Inj, got.API) >= 3 {
+					for _, text := range []string{r.URL, r.Data} {
+						for _, d := range one.AnalyzeInput(text, "path") {
+							if d.Severity >= core.SeverityHigh {
+								got.Why = append(got.Why, "3 "+d.PatternName)
+							}
+						}
+					}
+				}
+				b, _ := json.Marshal(got)
+				lock.Lock()
+				w.Write(append(b, '\n'))
+				lock.Unlock()
+			}
+		})
+	}
+	s := bufio.NewScanner(in)
+	s.Buffer(nil, 1<<30)
+	for s.Scan() {
+		lines <- append([]byte(nil), s.Bytes()...)
+	}
+	close(lines)
+	group.Wait()
+	w.Flush()
+	if s.Err() != nil {
+		panic(s.Err())
+	}
+}

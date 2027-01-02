@@ -1,0 +1,74 @@
+# Counts how much 1-SEC finds in public test sets. It prints numbers, never a text.
+name: Measure
+
+on:
+  push:
+    branches: ["test/measure"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: measure
+  cancel-in-progress: true
+
+jobs:
+  chat:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Public chat sets
+        run: |
+          python3 -m venv "$RUNNER_TEMP/v" && "$RUNNER_TEMP/v/bin/pip" install -q --only-binary :all: pyarrow
+          "$RUNNER_TEMP/v/bin/python" tests/measure/chat_sets.py tests/measure/before.json
+      - name: Chat check
+        run: |
+          cp tests/measure/chat_test.go.txt internal/modules/llmfirewall/zz_outside_test.go
+          go test -c -o chat.test ./internal/modules/llmfirewall
+          time OUTSIDE_IN=chat-in.json OUTSIDE_OUT=chat-now.json ./chat.test -test.timeout 170m -test.run '^TestOutsideTexts$'
+          python3 tests/measure/result.py chat
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: chat-now
+          path: chat-now.json
+          retention-days: 7
+
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Public request sets
+        run: |
+          mkdir w w2
+          for f in malicious legitimate; do curl -fsSLO "https://downloads.openappsec.io/waf-comparison-project/$f.zip"; done
+          sha256sum *.zip
+          python3 tests/measure/split.py malicious.zip legitimate.zip w && rm w/dev*
+          git clone -q --depth 1 -b v0.5.11 https://github.com/wallarm/gotestwaf.git g
+          mkdir -p g/cmd/zzdump && cp tests/measure/gtw_main.go.txt g/cmd/zzdump/main.go
+          cd g && git rev-parse HEAD && go run ./cmd/zzdump "$GITHUB_WORKSPACE/w2"
+      - name: Web checks
+        run: |
+          mkdir cmd/zzweb && cp tests/measure/web_main.go.txt cmd/zzweb/main.go && go build -o web.bin ./cmd/zzweb
+          export WORKERS=4 GOGC=200
+          for d in w2 w; do time ./web.bin $d/final.jsonl $d/final-now.jsonl; done
+          python3 tests/measure/result.py web w2 big2 tests/measure/before.json
+          python3 tests/measure/result.py web w big tests/measure/before.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: web-now
+          path: |
+            w/final-now.jsonl
+            w2/final-now.jsonl
+          retention-days: 7

@@ -1,0 +1,71 @@
+package llmfirewall
+
+import (
+	"encoding/json"
+	"os"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/1sec-project/1sec/internal/core"
+	"github.com/1sec-project/1sec/internal/outcome"
+	lru "github.com/hashicorp/golang-lru/v2"
+	"github.com/rs/zerolog"
+)
+
+// Reports what the whole input check raises for each text in a private file.
+func TestOutsideTexts(t *testing.T) {
+	in, out := os.Getenv("OUTSIDE_IN"), os.Getenv("OUTSIDE_OUT")
+	if in == "" {
+		t.Skip("no input")
+	}
+	b, err := os.ReadFile(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var texts []struct{ Set, Text string }
+	if err := json.Unmarshal(b, &texts); err != nil {
+		t.Fatal(err)
+	}
+	res := make([]string, len(texts)) // "", "classifier" or "patterns"
+	base := New()
+	if err := base.Start(t.Context(), nil, core.NewAlertPipeline(zerolog.Nop(), 8), &core.Config{}); err != nil {
+		t.Fatal(err)
+	}
+	defer base.Stop()
+	var group sync.WaitGroup
+	slots := make(chan struct{}, 6)
+	for i, x := range texts {
+		slots <- struct{}{}
+		group.Go(func() {
+			defer func() { <-slots }()
+			p := core.NewAlertPipeline(zerolog.Nop(), 8)
+			p.AddHandler(func(a *core.Alert) {
+				if a.Metadata["assessment_basis"] == "chat_classifier_only" {
+					if res[i] == "" {
+						res[i] = "classifier"
+					}
+					return
+				}
+				res[i] = "patterns"
+			})
+			f := New()
+			// Everything Start sets, with the compiled patterns shared.
+			f.outcomes, _ = outcome.FromSettings(ModuleName, (&core.Config{}).GetModuleSettings(ModuleName))
+			f.ctx, f.cancel, f.pipeline, f.cfg, f.logger = base.ctx, func() {}, p, base.cfg, zerolog.Nop()
+			f.signInTraps, _ = lru.New[string, bool](16)
+			f.evalBroken, _ = lru.New[string, bool](16)
+			f.evalTold = core.NewManyWatch(1, time.Hour, false)
+			f.patterns, f.outputRules = base.patterns, base.outputRules
+			f.chat, f.checks = base.chat, newChatChecks()
+			if err := f.HandleEvent(makeLLMInputEvent(x.Text)); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	group.Wait()
+	b, _ = json.Marshal(res)
+	if err := os.WriteFile(out, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
