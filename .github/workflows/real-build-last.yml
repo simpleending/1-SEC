@@ -1,0 +1,52 @@
+# `1sec api test` against a small API made with FastAPI, on a throwaway runner.
+name: Real test of an API
+
+on:
+  push:
+    branches: ["feat/v*", "test/build-last"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-build-last-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: CGO_ENABLED=0 go build -trimpath -o bin/1sec ./cmd/1sec
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: program
+          path: bin
+          retention-days: 1
+
+  own-api:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: program
+          path: bin
+      - name: FastAPI 0.170.9
+        run: |
+          python3.12 -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/pip" install -q --no-deps --require-hashes --only-binary :all: -r tests/real/own-api-requirements.txt
+      - name: Planted faults, right routes, and who was asked
+        run: |
+          chmod +x bin/1sec
+          ONESEC_BIN="$PWD/bin/1sec" "$RUNNER_TEMP/tools/bin/python" tests/real/own_api.py

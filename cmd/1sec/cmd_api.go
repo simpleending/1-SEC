@@ -13,11 +13,18 @@ import (
 	"github.com/1sec-project/1sec/internal/modules/apifortress"
 )
 
-const apiUsage = "usage: 1sec api list|exceptions|check <openapi file>"
+const apiUsage = "usage: 1sec api list|exceptions|check <openapi file>|test <openapi file> --url <address>"
 
 func cmdAPI(args []string) {
 	if len(args) == 0 {
 		errorf("%s", apiUsage)
+	}
+	if args[0] == "test" {
+		code, err := apiTest(args[1:], os.Stdout, os.Stderr)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, red("error: ")+"%v\n", err)
+		}
+		os.Exit(code)
 	}
 	fs := flag.NewFlagSet("api", flag.ExitOnError)
 	undeclared := fs.Bool("undeclared", false, "Only routes that are not in the OpenAPI file")

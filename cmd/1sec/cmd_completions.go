@@ -148,7 +148,7 @@ _1sec_completions() {
     fi
     if [[ "${COMP_WORDS[1]}" == api && COMP_CWORD -gt 1 ]]; then
         if (( COMP_CWORD == 2 )); then
-            COMPREPLY=( $(compgen -W "list exceptions check" -- "${cur}") )
+            COMPREPLY=( $(compgen -W "list exceptions check test" -- "${cur}") )
         elif [[ "${COMP_WORDS[2]}" == check && "${cur}" != -* ]]; then
             COMPREPLY=( $(compgen -f -- "${cur}") )
         else
@@ -456,7 +456,7 @@ _1sec() {
                     _arguments '--framework:framework:(pci hipaa soc2 nist iso27001)' '--days:value:' '--json' '--format:format:(table json)' '--config:file:_files' '--profile:value:' '--host:value:' '--port:value:' '--api-key:value:' '--timeout:value:'
                     ;;
                 api)
-                    _arguments '1:action:(list exceptions check)' '2:file:_files' '--undeclared' '--open' '--strict' '--json' '--config:file:_files' '--profile:value:' '--host:value:' '--port:value:' '--api-key:value:' '--timeout:value:'
+                    _arguments '1:action:(list exceptions check test)' '2:file:_files' '--undeclared' '--open' '--strict' '--json' '--config:file:_files' '--profile:value:' '--host:value:' '--port:value:' '--api-key:value:' '--timeout:value:'
                     ;;
                 scan)
                     local -a scan_cmds
@@ -544,7 +544,7 @@ complete -c 1sec -n '__fish_use_subcommand' -a check -d 'Pre-flight diagnostics'
 complete -c 1sec -n '__fish_use_subcommand' -a rules -d 'Check your own detection rules'
 complete -c 1sec -n '__fish_use_subcommand' -a service -d 'Let the system start 1-SEC and keep it running'
 complete -c 1sec -n '__fish_use_subcommand' -a api -d 'Routes of your application'
-complete -c 1sec -n 'contains -- (__fish_nth_token 1) api' -a 'list exceptions check'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) api' -a 'list exceptions check test'
 complete -c 1sec -n '__fish_use_subcommand' -a compliance -d 'Supporting evidence for a framework'
 complete -c 1sec -n '__fish_use_subcommand' -a incidents -d 'See attack chains with all that belongs to them'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) incidents' -a 'show close reopen assign'
@@ -960,7 +960,7 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
                 }
             }
             'api' {
-                @('list', 'exceptions', 'check', '--undeclared', '--open', '--strict', '--json', '--config', '--profile', '--host', '--port', '--api-key', '--timeout') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                @('list', 'exceptions', 'check', 'test', '--undeclared', '--open', '--strict', '--json', '--config', '--profile', '--host', '--port', '--api-key', '--timeout') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
             }
