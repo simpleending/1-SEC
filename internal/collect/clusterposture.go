@@ -248,6 +248,9 @@ func (c *ClusterPostureCollector) judge(report *filecheck.Report, now time.Time)
 			gone[r.key()] = r
 		}
 	}
+	worse := func(r, old clusterRecord) bool { // the alert for the lower level said too little
+		return slices.Index(filecheck.Severities, r.Severity) < slices.Index(filecheck.Severities, old.Severity)
+	}
 	open, unknown, seen, accepted := []clusterRecord{}, map[string]bool{}, map[string]bool{}, map[string]int{}
 	for _, f := range report.Findings {
 		if f.Status == filecheck.Unknown {
@@ -268,8 +271,8 @@ func (c *ClusterPostureCollector) judge(report *filecheck.Report, now time.Time)
 		}
 		seen[key] = true
 		if old, known := before[key]; known {
-			r.Since, r.Untold = old.Since, old.Untold
-		} else if _, back := gone[key]; !back {
+			r.Since, r.Untold = old.Since, old.Untold || worse(r, old)
+		} else if old, back := gone[key]; !back || worse(r, old) {
 			r.Untold = r.Severity != "low"
 		}
 		open = append(open, r)

@@ -79,7 +79,16 @@ func TestFakeMacLog(t *testing.T) {
 	}
 	args := os.Args[slices.Index(os.Args, "--")+1:]
 	data, _ := os.ReadFile(file)
+	slow := os.Getenv("FAKE_MAC_SLOW") != ""
 	if args[0] == "show" {
+		for end := time.Now().Add(5 * time.Second); slow; time.Sleep(5 * time.Millisecond) { // until all new records are taken
+			if _, err := os.Stat(file + ".taken"); err == nil {
+				break
+			} else if time.Now().After(end) {
+				_ = os.WriteFile(file+".stuck", nil, 0o600)
+				break
+			}
+		}
 		fmt.Print(string(data))
 		fmt.Printf("{\"count\":%d,\"finished\":1}\n", strings.Count(string(data), "\n"))
 		_ = os.WriteFile(file+".shown", []byte(strings.Join(args, " ")), 0o600)
@@ -91,6 +100,9 @@ func TestFakeMacLog(t *testing.T) {
 		if now, _ := os.ReadFile(file); len(now) > at {
 			fmt.Print(string(now[at:]))
 			at = len(now)
+			if slow && strings.Contains(string(now), " the-last ") {
+				_ = os.WriteFile(file+".taken", nil, 0o600)
+			}
 		}
 	}
 }
@@ -149,6 +161,52 @@ func TestMacLogIsReadOnceAndWithoutAGap(t *testing.T) {
 	if !strings.Contains(string(shown), "--info --style ndjson --start @") || !strings.Contains(string(shown), `processImagePath == "/usr/libexec/sshd-session"`) {
 		t.Fatal(string(shown))
 	}
+}
+
+// The pipe of the stream is small, and macOS drops what does not fit.
+func TestMacStreamIsTakenWhileTheOldRecordsAreRead(t *testing.T) {
+	settle := macLogSettle
+	macLogSettle = 50 * time.Millisecond
+	t.Cleanup(func() { macLogSettle = settle })
+	f := newFakeJournal(t)
+	f.write(macRecord(time.Now().Add(-time.Hour), "Accepted password for before from 198.51.100.4 port 22 ssh2", nil))
+	c := NewMacSignInCollector("sign-ins")
+	c.useCheckpointDir(filepath.Join(t.TempDir(), "state"))
+	c.command = func(ctx context.Context, args []string) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^TestFakeMacLog$", "--"}, args...)...)
+		cmd.Env = append(os.Environ(), "FAKE_MAC_LOG="+f.file, "FAKE_MAC_SLOW=1")
+		return cmd
+	}
+	f.take(c)
+	if err := c.Start(context.Background(), nil, zerolog.Nop()); err != nil {
+		t.Fatal(err)
+	}
+	defer c.Stop()
+	wait := func(what string, done func() bool) {
+		t.Helper()
+		for end := time.Now().Add(20 * time.Second); !done(); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal(what)
+			}
+		}
+	}
+	there := func(name string) bool { _, err := os.Stat(f.file + name); return err == nil }
+	wait("the stream never began", func() bool { return there(".streams") })
+	const many = 1500 // much more than a pipe holds
+	var records []map[string]any
+	for i := range many {
+		who := fmt.Sprint("user", i)
+		if i == many-1 {
+			who = "the-last"
+		}
+		records = append(records, macRecord(time.Now(), "Accepted password for "+who+" from 198.51.100.4 port 22 ssh2", nil))
+	}
+	f.write(records...)
+	wait("the old records were never read", func() bool { return there(".shown") })
+	if there(".stuck") {
+		t.Error("nobody took the new records while the old ones were read")
+	}
+	wait("records are missing", func() bool { return slices.Contains(f.users(), "the-last") })
 }
 
 func TestMacPosition(t *testing.T) {

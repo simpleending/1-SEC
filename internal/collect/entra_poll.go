@@ -52,7 +52,10 @@ type EntraCollector struct {
 	stateFile    string
 	state        entraState
 	seen         *lru.Cache[string, struct{}]
+	saved        time.Time
+	span         time.Duration // when an hour holds too many records for one poll
 	noSignIns    bool
+	noRisks      bool      // Microsoft does not give them to this tenant or app
 	askRisks     time.Time // not before: the last answer was no
 }
 
@@ -65,6 +68,8 @@ const (
 	entraMaxBehind = 7 * 24 * time.Hour
 	entraStateVers = 1
 	entraMaxWait   = time.Hour
+	entraLeastSpan = time.Minute
+	entraRiskPause = 10 * time.Minute // all programs of a company share a low limit for them
 	entraRisks     = "identityProtection/riskDetections"
 )
 
@@ -72,7 +77,10 @@ type entraState struct {
 	Version int       `json:"version"`
 	Cursor  time.Time `json:"cursor"`
 	Seen    []string  `json:"seen"`
+	Risks   time.Time `json:"risks"` // the place in what Microsoft finds after a sign-in
 }
+
+var errEntraTooLarge = fmt.Errorf("the answer exceeds %d bytes", entraMaxBytes)
 
 var entraReasonRX = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
 
@@ -142,9 +150,11 @@ func (c *EntraCollector) poll(ctx context.Context, publish func(*core.SecurityEv
 	}
 	changed := false
 	defer func() {
-		if changed {
-			saved := entraState{entraStateVers, c.state.Cursor, c.seen.Keys()}
+		if changed || now.Sub(c.saved).Abs() >= pollSaveEvery {
+			c.saved = now
+			saved := entraState{entraStateVers, c.state.Cursor, c.seen.Keys(), c.state.Risks}
 			if err := savePollState(c.stateFile, saved); err != nil {
+				c.saved = time.Time{}
 				logger.Error().Err(err).Str("source", c.Name()).Msg("the place in the Entra ID log cannot be saved; events may repeat after a restart")
 				if state == "current" {
 					state = "checkpoint_failed"
@@ -166,22 +176,36 @@ func (c *EntraCollector) poll(ctx context.Context, publish func(*core.SecurityEv
 		logger.Error().Str("source", c.Name()).Time("from", c.state.Cursor).Time("to", oldest).Msg("the engine was away for more than 7 days; the Entra ID records of this time are not read")
 		c.state.Cursor, changed = oldest, true
 	}
+	if c.noRisks || c.state.Risks.IsZero() || c.state.Risks.After(c.state.Cursor) {
+		c.state.Risks = c.state.Cursor
+	}
+	if oldest := now.Add(-entraMaxBehind); c.state.Risks.Before(oldest) {
+		c.state.Risks = oldest
+	}
 	to, behind := now, false
-	if end := c.state.Cursor.Add(entraWindow); end.Before(now) {
+	if end := c.state.Cursor.Add(cmp.Or(c.span, entraWindow)); end.Before(now) {
 		to, behind = end, true
 	}
 
 	var rows []entraRow
-	whole := true
+	whole, cut, risksRead := true, false, false
 	for _, log := range []struct{ path, field string }{{"auditLogs/signIns", "createdDateTime"}, {"auditLogs/directoryAudits", "activityDateTime"}, {entraRisks, "detectedDateTime"}} {
 		if log.path == entraRisks && now.Before(c.askRisks) {
 			continue
 		}
-		overlap := entraOverlap
+		from := c.state.Cursor.Add(-entraOverlap)
 		if log.path == entraRisks {
-			overlap = time.Hour // found late, shown later
+			from = c.state.Risks.Add(-time.Hour) // found late, shown later
 		}
-		found, all, err := c.read(ctx, log.path, log.field, c.state.Cursor.Add(-overlap), to)
+		found, all, err := c.read(ctx, log.path, log.field, from, to)
+		if errors.Is(err, errManyPages) {
+			if half := to.Sub(c.state.Cursor) / 2; log.path != entraRisks && half >= entraLeastSpan {
+				c.span = half
+				logger.Info().Str("source", c.Name()).Str("log", log.path).Msg("Entra ID has more records than one poll may read; 1-SEC asks again for half of the time")
+				return "catching_up"
+			}
+			cut, err = true, nil
+		}
 		var refused entraStatus
 		if errors.As(err, &refused) && refused.code == http.StatusForbidden && log.path == "auditLogs/signIns" {
 			if !c.noSignIns {
@@ -191,10 +215,17 @@ func (c *EntraCollector) poll(ctx context.Context, publish func(*core.SecurityEv
 			continue
 		}
 		if refused.code == http.StatusForbidden && log.path == entraRisks {
-			if c.askRisks.IsZero() {
+			if !c.noRisks {
 				logger.Info().Str("source", c.Name()).Msg("what Microsoft finds after a sign-in is not read; it needs a P1 or P2 licence and the permission IdentityRiskEvent.Read.All")
 			}
-			c.askRisks = now.Add(time.Hour)
+			c.noRisks, c.askRisks = true, now.Add(time.Hour)
+			continue
+		}
+		if err != nil && log.path == entraRisks { // it must not hold up the other two
+			if ctx.Err() == nil {
+				logger.Warn().Err(err).Str("source", c.Name()).Msg("what Microsoft finds after a sign-in cannot be read now; 1-SEC tries again later and goes on with the other logs")
+			}
+			c.askRisks = now.Add(min(max(refused.wait, entraRiskPause), entraMaxWait))
 			continue
 		}
 		if err != nil {
@@ -207,8 +238,11 @@ func (c *EntraCollector) poll(ctx context.Context, publish func(*core.SecurityEv
 			}
 			return "fetch_failed"
 		}
-		if log.path == "auditLogs/signIns" {
+		switch log.path {
+		case "auditLogs/signIns":
 			c.noSignIns = false
+		case entraRisks:
+			c.noRisks, risksRead = false, true
 		}
 		rows, whole = append(rows, found...), whole && all
 	}
@@ -230,10 +264,19 @@ func (c *EntraCollector) poll(ctx context.Context, publish func(*core.SecurityEv
 		c.seen.Add(rows[i].ID, struct{}{})
 		changed = true
 	}
-	c.state.Cursor, changed = to, true
+	c.state.Cursor = to
+	if risksRead {
+		c.state.Risks = to
+	}
+	if !behind {
+		c.span = 0
+	}
 	switch {
+	case cut:
+		logger.Error().Str("source", c.Name()).Int("read", len(rows)).Msg("Entra ID has more records than one poll may read, also in a short time; some were left out")
+		return "partial_response"
 	case !whole:
-		logger.Error().Str("source", c.Name()).Int("read", len(rows)).Msg("some Entra ID records were unreadable or more than one poll may read; they were left out")
+		logger.Error().Str("source", c.Name()).Int("read", len(rows)).Msg("some Entra ID records were unreadable; they were left out")
 		return "partial_response"
 	case behind:
 		return "catching_up"
@@ -243,7 +286,8 @@ func (c *EntraCollector) poll(ctx context.Context, publish func(*core.SecurityEv
 	return "current"
 }
 
-// read returns the records of a time span. whole is false when some are missing.
+// read returns the records of a time span. whole is false when some are
+// unreadable. With errManyPages the rows are only a part.
 func (c *EntraCollector) read(ctx context.Context, log, field string, from, to time.Time) (rows []entraRow, whole bool, err error) {
 	stamp := func(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 	base := c.graph + "/v1.0/" + log
@@ -252,7 +296,7 @@ func (c *EntraCollector) read(ctx context.Context, log, field string, from, to t
 	whole = true
 	for page := 0; next != ""; page++ {
 		if page == entraMaxPages {
-			return rows, false, nil
+			return rows, whole, errManyPages
 		}
 		var answer struct {
 			Value []json.RawMessage `json:"value"`
@@ -401,9 +445,12 @@ func (c *EntraCollector) call(ctx context.Context, method, address string, body 
 	if into == nil {
 		return nil
 	}
-	data, err := core.ReadBoundedResponse(resp.Body, entraMaxBytes)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, entraMaxBytes+1))
 	if err != nil {
 		return err
+	}
+	if len(data) > entraMaxBytes {
+		return errEntraTooLarge
 	}
 	return json.Unmarshal(data, into)
 }

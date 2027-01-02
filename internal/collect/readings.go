@@ -66,6 +66,10 @@ func remoteProblem(c Collector, now time.Time) string {
 		return c.problem(now)
 	case *GitHubCollector:
 		state, _ = c.pollState(now)
+	case *EntraCollector:
+		if state = c.pollState(now); state == "log_off" {
+			return "" // without a paid licence there is only the audit log, and that one is read
+		}
 	case interface{ pollState(time.Time) string }: // every other one
 		state = c.pollState(now)
 	}

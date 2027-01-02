@@ -57,7 +57,9 @@ func (m *Monitor) checkMailboxRule(event *core.SecurityEvent) {
 // outsideAddress gives the domain outside the organisation to which a rule sends mail.
 func outsideAddress(event *core.SecurityEvent, text string) string {
 	own := ownDomain(event)
-	outside := func(domain string) bool { return own != domain && !strings.HasSuffix(own, "."+domain) }
+	outside := func(domain string) bool {
+		return own != domain && !strings.HasSuffix(own, "."+domain) && (own == "" || !strings.HasSuffix(domain, "."+own))
+	}
 	if known := getStringDetail(event, "forward_to"); known != "" || getStringDetail(event, "mail_rule") != "" {
 		for _, found := range ownMail.FindAllStringSubmatch(known, 20) {
 			if domain := strings.ToLower(found[1]); outside(domain) {

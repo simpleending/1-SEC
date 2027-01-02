@@ -67,11 +67,12 @@ const (
 )
 
 var (
-	errNoAWSKeys  = errors.New("no keys for AWS were found: set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, or give this computer or container a role")
-	errHalfAWSKey = errors.New("AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY belong together, and one of them is missing")
-	awsRoleRX     = regexp.MustCompile(`^arn:aws:iam::[0-9]{12}:role/[\w+=,.@/-]{1,512}$`)
-	awsSessionRX  = regexp.MustCompile(`^[\w+=,.@-]{2,64}$`)
-	awsInstRX     = regexp.MustCompile(`^[\w+=,.@-]{1,128}$`)
+	errNoAWSKeys   = errors.New("no keys for AWS were found: set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, or give this computer or container a role")
+	errNoAWSAnswer = errors.New("no keys for AWS were found yet: none are set, and the service inside an EC2 machine does not answer. On another computer, set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY")
+	errHalfAWSKey  = errors.New("AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY belong together, and one of them is missing")
+	awsRoleRX      = regexp.MustCompile(`^arn:aws:iam::[0-9]{12}:role/[\w+=,.@/-]{1,512}$`)
+	awsSessionRX   = regexp.MustCompile(`^[\w+=,.@-]{2,64}$`)
+	awsInstRX      = regexp.MustCompile(`^[\w+=,.@-]{1,128}$`)
 )
 
 func newAWSSignIn(region string) *awsSignIn {
@@ -149,6 +150,29 @@ func (s *awsSignIn) start() error {
 		return err
 	}
 	return nil
+}
+
+// Tests shorten it.
+var awsAskAgain = time.Minute
+
+// waitForKeys waits while the service inside an EC2 machine does not answer. It is
+// false when the engine stops.
+func (s *awsSignIn) waitForKeys(ctx context.Context, waiting func(error)) bool {
+	s = cmp.Or(s.base, s)
+	for {
+		_, err := s.keys(ctx)
+		if !errors.Is(err, errNoAWSAnswer) {
+			return ctx.Err() == nil
+		}
+		if ctx.Err() == nil {
+			waiting(err)
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(awsAskAgain):
+		}
+	}
 }
 
 // forget makes the next call look for new keys, after AWS refused the old ones.
@@ -438,8 +462,11 @@ func (s *awsSignIn) ofInstance(ctx context.Context) (awsCredentials, time.Time, 
 	}
 	none := time.Time{}
 	session, status, err := ask(http.MethodPut, "/latest/api/token", "X-aws-ec2-metadata-token-ttl-seconds", "300")
-	if session = bytes.TrimSpace(session); err != nil || status != http.StatusOK || len(session) == 0 || len(session) > 1024 || bytes.ContainsFunc(session, func(r rune) bool { return r <= ' ' || r > '~' }) {
-		return awsCredentials{}, none, errNoAWSKeys // no EC2 machine, or the service is switched off
+	if err != nil || status >= http.StatusInternalServerError {
+		return awsCredentials{}, none, errNoAWSAnswer // at the start of a machine the network can come later
+	}
+	if session = bytes.TrimSpace(session); status != http.StatusOK || len(session) == 0 || len(session) > 1024 || bytes.ContainsFunc(session, func(r rune) bool { return r <= ' ' || r > '~' }) {
+		return awsCredentials{}, none, errNoAWSKeys // the service is switched off
 	}
 	const roles, head = "/latest/meta-data/iam/security-credentials/", "X-aws-ec2-metadata-token"
 	name, status, err := ask(http.MethodGet, roles, head, string(session))

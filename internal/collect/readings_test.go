@@ -51,4 +51,17 @@ func TestRemoteReadings(t *testing.T) {
 			t.Errorf("%q: %v", state, remoteProblem(okta, now))
 		}
 	}
+	// Without a paid licence Entra ID gives only the audit log, and that is no fault.
+	entra, office := NewEntraCollector("contoso.com", ""), NewOfficeCollector(officeTenant, "")
+	for _, c := range []struct {
+		from  Collector
+		loop  *pollLoop
+		state string
+		bad   bool
+	}{{entra, &entra.pollLoop, "log_off", false}, {entra, &entra.pollLoop, "fetch_failed", true}, {office, &office.pollLoop, "log_off", true}} {
+		c.loop.last.Store(&remotePollReceipt{now, c.state})
+		if got := remoteProblem(c.from, now); (got != "") != c.bad {
+			t.Errorf("%s with %s: %q", c.from.Name(), c.state, got)
+		}
+	}
 }

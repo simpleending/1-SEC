@@ -88,6 +88,8 @@ func TestOfficeRecords(t *testing.T) {
 		"refused":                 {officeRecord("New-InboxRule", "a@corp.example", map[string]any{"ResultStatus": "Failed"}, "DeleteMessage", "True"), "", nil},
 		"new mailbox":             {officeRecord("Add-MailboxPermission", `NT AUTHORITY\SYSTEM (w3wp)`, nil, "Identity", "x", "User", `NT AUTHORITY\SELF`, "AccessRights", "FullAccess"), "", nil},
 		"calendar for everybody":  {officeRecord("Set-MailboxFolderPermission", "a@corp.example", nil, "Identity", `a:\Calendar`, "User", "Default", "AccessRights", "Reviewer"), "", nil},
+		"calendar in German":      {officeRecord("Set-MailboxFolderPermission", "a@corp.example", nil, "Identity", `a:\Kalender`, "User", "Default", "AccessRights", "Reviewer"), "", nil},
+		"only free and busy":      {officeRecord("Set-MailboxFolderPermission", "a@corp.example", nil, "Identity", `a:\x`, "User", "Default", "AccessRights", "AvailabilityOnly"), "", nil},
 		"daily work":              {officeRecord("MailItemsAccessed", "a@corp.example", nil), "", nil},
 	} {
 		event, said := officeDetails(t, c.record)
@@ -128,7 +130,10 @@ type fakeOffice struct {
 	fail    int
 	code    string
 	asked   []string
-	uri     string // where the next part leads
+	uri     string         // where the next part leads
+	broken  map[string]int // content ID: the status that it gives
+	off     string         // the log that nobody may switch on
+	most    time.Duration  // the list of a longer time has pages without end
 }
 
 func newFakeOffice(t *testing.T) (*fakeOffice, func(dir string) *OfficeCollector) {
@@ -157,6 +162,8 @@ func newFakeOffice(t *testing.T) (*fakeOffice, func(dir string) *OfficeCollector
 		case f.fail != 0:
 			w.Header().Set("Retry-After", "120")
 			refuse(f.fail, f.code)
+		case r.Method == http.MethodPost && log == f.off:
+			refuse(http.StatusBadRequest, "AF20024")
 		case r.Method == http.MethodPost && r.URL.Path == feed+"/subscriptions/start":
 			f.started[log] = true
 			_, _ = w.Write([]byte(`{"contentType":"x","status":"enabled","webhook":null}`))
@@ -169,6 +176,11 @@ func newFakeOffice(t *testing.T) (*fakeOffice, func(dir string) *OfficeCollector
 			to, err2 := time.Parse("2006-01-02T15:04:05", r.URL.Query().Get("endTime"))
 			if err1 != nil || err2 != nil || !to.After(from) || to.Sub(from) > 24*time.Hour || time.Since(from) > 7*24*time.Hour {
 				refuse(http.StatusBadRequest, "AF20030")
+				return
+			}
+			if f.most != 0 && to.Sub(from) > f.most {
+				w.Header().Set("NextPageUri", f.URL+r.URL.String())
+				_, _ = w.Write([]byte(`[]`))
 				return
 			}
 			// One part for each page.
@@ -186,6 +198,8 @@ func newFakeOffice(t *testing.T) (*fakeOffice, func(dir string) *OfficeCollector
 				where = f.uri
 			}
 			_, _ = fmt.Fprintf(w, `[{"contentType":"Audit.Exchange","contentId":%q,"contentUri":%q,"contentCreated":"2026-12-30T10:00:00.000Z","contentExpiration":"2027-01-06T10:00:00.000Z"}]`, f.order[page], where)
+		case f.broken[strings.TrimPrefix(r.URL.Path, feed+"/audit/")] != 0:
+			refuse(f.broken[strings.TrimPrefix(r.URL.Path, feed+"/audit/")], "AF20050")
 		case strings.HasPrefix(r.URL.Path, feed+"/audit/"):
 			_, _ = w.Write([]byte("[" + strings.Join(f.parts[strings.TrimPrefix(r.URL.Path, feed+"/audit/")], ",") + "]"))
 		default:
@@ -264,6 +278,94 @@ func TestOfficePoller(t *testing.T) {
 	}
 	if !strings.HasPrefix(states, "catching_up catching_up") || !strings.HasSuffix(states, "current current ") {
 		t.Fatal(states)
+	}
+}
+
+// One file that cannot be read must not hide the rest.
+func TestOfficeFileThatCannotBeRead(t *testing.T) {
+	rule := func(by string) string { return officeRecord("New-InboxRule", by, nil, "DeleteMessage", "True") }
+	for name, c := range map[string]struct {
+		status int
+		record string
+		tries  int
+		state  string
+	}{
+		"gone":               {http.StatusNotFound, rule("x@corp.example"), officeTries, "fetch_failed"},
+		"no JSON":            {0, "{broken", officeTries, "fetch_failed"},
+		"fault at Microsoft": {http.StatusInternalServerError, rule("x@corp.example"), officeTriesDown, "fetch_failed"},
+		"Microsoft is busy":  {http.StatusTooManyRequests, rule("x@corp.example"), 0, "rate_limited"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, open := newFakeOffice(t)
+			f.started["Audit.Exchange"], f.started["Audit.SharePoint"] = true, true
+			f.add("bad", c.record)
+			f.add("good", rule("a@corp.example"))
+			f.broken = map[string]int{"bad": c.status}
+			office := open("")
+			for try := 1; try < c.tries || c.tries == 0 && try <= 2*officeTriesDown; try++ {
+				if users, state := readOffice(office); users != nil || state != c.state {
+					t.Fatal(try, users, state)
+				}
+				office.notBefore = time.Time{}
+			}
+			if c.tries == 0 {
+				return // it waits as long as Microsoft asks for that
+			}
+			if users, state := readOffice(office); strings.Join(users, " ") != "a@corp.example" || state != "partial_response" {
+				t.Fatal("the next file was not read", users, state)
+			}
+			if users, state := readOffice(office); users != nil || state != "current" || len(office.tries) != 0 {
+				t.Fatal(users, state, office.tries)
+			}
+		})
+	}
+}
+
+// A log that Microsoft does not hand out is not "current", and the other one is
+// still read.
+func TestOfficeLogThatIsOff(t *testing.T) {
+	f, open := newFakeOffice(t)
+	f.off = "Audit.SharePoint"
+	c := open("")
+	if _, state := readOffice(c); state != "log_off" || !f.started["Audit.Exchange"] {
+		t.Fatal(state)
+	}
+	f.add("one", officeRecord("New-InboxRule", "a@corp.example", nil, "DeleteMessage", "True"))
+	if users, state := readOffice(c); len(users) != 1 || state != "log_off" {
+		t.Fatal("the next 15 minutes", users, state)
+	}
+	f.off, c.asked["Audit.SharePoint"] = "", time.Now().Add(-officeAskAgain)
+	_, _ = readOffice(c)
+	if _, state := readOffice(c); state != "current" {
+		t.Fatal(state)
+	}
+}
+
+func TestOfficeManyFiles(t *testing.T) {
+	f, open := newFakeOffice(t)
+	f.started["Audit.Exchange"], f.started["Audit.SharePoint"] = true, true
+	f.add("one", officeRecord("New-InboxRule", "a@corp.example", nil, "DeleteMessage", "True"))
+	f.most = 3 * time.Hour
+	c := open("")
+	c.state.Cursor = time.Now().Add(-6 * time.Hour)
+	place := c.state.Cursor
+	if users, state := readOffice(c); users != nil || state != "catching_up" || !c.state.Cursor.Equal(place) {
+		t.Fatal("the place must stay", users, state, c.state.Cursor.Sub(place))
+	}
+	var all []string
+	state := ""
+	for try := 0; try < 20 && state != "current"; try++ {
+		users, next := readOffice(c)
+		if all, state = append(all, users...), next; state != "current" && state != "catching_up" {
+			t.Fatal(state)
+		}
+	}
+	if state != "current" || len(all) != 1 || c.span != 0 {
+		t.Fatal(state, all, c.span)
+	}
+	f.most = time.Minute // also half an hour holds too many: say so and go on
+	if _, state := readOffice(c); state != "partial_response" {
+		t.Fatal(state)
 	}
 }
 

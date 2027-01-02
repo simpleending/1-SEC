@@ -1,9 +1,28 @@
 package ingest
 
 import (
-	"github.com/1sec-project/1sec/internal/core"
 	"testing"
+
+	"github.com/1sec-project/1sec/internal/core"
+	"github.com/rs/zerolog"
 )
+
+func TestSyslogRefusedAccountCountsOncePerTry(t *testing.T) {
+	const refused, password = "User bob from 198.51.100.8 not allowed because listed in DenyUsers", "Failed password for invalid user bob from 198.51.100.8 port 50000 ssh2"
+	s := &SyslogServer{logger: zerolog.Nop()}
+	for i, line := range []struct{ sender, text, want string }{
+		{"192.0.2.1", "sshd[7]: " + refused, "auth_failure"},
+		{"192.0.2.2", "sshd[7]: " + password, "auth_failure"}, // another computer
+		{"192.0.2.1", "sshd[7]: " + password, "syslog_event"},
+		{"192.0.2.1", "sshd[7]: " + password, "auth_failure"}, // the next password
+		{"192.0.2.1", "sshd: " + refused, "auth_failure"},
+		{"192.0.2.1", "sshd: " + password, "auth_failure"}, // nobody can say that it is the same process
+	} {
+		if e := s.messageEvent("<38>Jan  1 10:00:00 web1 "+line.text, line.sender); e.Type != line.want || e.SourceIP != "198.51.100.8" {
+			t.Errorf("line %d: %s from %q, want %s", i+1, e.Type, e.SourceIP, line.want)
+		}
+	}
+}
 
 func TestSyslogSSHPeerCannotComeFromUsername(t *testing.T) {
 	for _, daemon := range []string{"sshd", "sshd-session", "sshd-auth"} {

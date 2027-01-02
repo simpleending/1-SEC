@@ -96,6 +96,27 @@ func TestSeenDevicesAreComparedWithAdvisories(t *testing.T) {
 	}
 }
 
+func TestHalfCopiedAdvisoryIsNotToldAgain(t *testing.T) {
+	advisories := t.TempDir()
+	good := advisory("ACME-1", "final", acmeTree, `[{"cve":"CVE-2026-0001","product_status":{"known_affected":["P10"]}}]`)
+	saveFile(t, advisories, "a.json", good)
+	saveFile(t, advisories, "b.json", advisory("ACME-2", "final", acmeTree, `[{"cve":"CVE-2026-0002","product_status":{"known_affected":["P11"]}}]`))
+	s, cp := startAlone(t, t.TempDir(), map[string]any{"device_list": true, "csaf_advisories": advisories})
+	send(t, s, event("device_activity", "10.0.0.1", "", "vendor", "Acme", "model", "PLC 9", "firmware_version", "1.0", "reported_by", "zeek"))
+	now := time.Now().Add(time.Hour)
+	for _, text := range []string{good, good[:len(good)/2], good} {
+		saveFile(t, advisories, "a.json", text)
+		now = now.Add(4 * time.Hour)
+		s.lookAtSeenDevices(now)
+		if half := s.seenAdvice.problem != ""; half != (text != good) {
+			t.Fatalf("problem %q", s.seenAdvice.problem)
+		}
+	}
+	if got := cp.ofType("device_advisory_match"); len(got) != 1 {
+		t.Errorf("%d alerts: %+v", len(got), got)
+	}
+}
+
 func TestManyNewNamesDoNotReadTheFolderEachTime(t *testing.T) {
 	advisories := t.TempDir()
 	saveFile(t, advisories, "a.json", advisory("ACME-1", "final", acmeTree, `[]`))

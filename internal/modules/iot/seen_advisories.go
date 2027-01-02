@@ -40,6 +40,7 @@ type seenAdvice struct {
 	looked  time.Time // the last look at the folder
 	left    int       // products above the limit
 	problem string
+	partial bool // some files were skipped, so a missing advisory may still be there
 }
 
 // DeviceAdvice is what the advisories say about one seen device.
@@ -160,7 +161,7 @@ func (s *Shield) lookAtSeenDevices(now time.Time) {
 		a.mu.Unlock()
 		return
 	}
-	a.took, a.folder, a.problem = time.Since(set.read), set.folder, ""
+	a.took, a.folder, a.problem, a.partial = time.Since(set.read), set.folder, "", set.skipped > 0
 	if set.skipped > 0 {
 		a.problem = fmt.Sprintf("%d advisory files were skipped. First problem: %s", set.skipped, set.problem)
 	}
@@ -191,6 +192,9 @@ func (s *Shield) tellSeenAdvice() {
 		}
 		ids := links.affectedBy()
 		fresh := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return slices.Contains(d.Advised, id) })
+		if a.partial { // nothing is forgotten, or it would be told again with the next good file
+			ids = slices.Concat(d.Advised, fresh)
+		}
 		if !slices.Equal(d.Advised, ids) {
 			d.Advised, w.changed = ids, true
 		}

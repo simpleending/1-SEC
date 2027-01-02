@@ -1,5 +1,6 @@
 // Package plist reads the property lists of macOS, in both their forms, without
-// a helper. The files are untrusted: depth and number of values are limited.
+// a helper. The files are untrusted: depth, number of values and their size are
+// limited.
 package plist
 
 import (
@@ -17,6 +18,7 @@ import (
 const (
 	maxDepth = 32
 	maxItems = 200000
+	maxBytes = 16 << 20 // of texts and data that are named more than once
 )
 
 // ErrFormat is the answer to everything that is no property list.
@@ -106,6 +108,7 @@ type binaryList struct {
 	data             []byte
 	offsets          []uint64
 	refBytes, budget int
+	room             int // bytes of texts and data that may still come
 }
 
 func bigEndian(b []byte) (n uint64) {
@@ -126,7 +129,7 @@ func parseBinary(data []byte) (any, error) {
 		count*uint64(offsetBytes) > uint64(len(data))-table { // #nosec G115 -- small and positive
 		return nil, ErrFormat
 	}
-	p := &binaryList{data: data, refBytes: refBytes, budget: maxItems}
+	p := &binaryList{data: data, refBytes: refBytes, budget: maxItems, room: maxBytes + len(data)}
 	for i := range int(count) { // #nosec G115 -- bounded above
 		at := int(table) + i*offsetBytes // #nosec G115 -- bounded above
 		p.offsets = append(p.offsets, bigEndian(data[at:at+offsetBytes]))
@@ -149,6 +152,12 @@ func (p *binaryList) object(ref uint64, depth int) (any, error) {
 		if size < 0 || size > len(p.data) {
 			return nil, ErrFormat
 		}
+	}
+	if kind >= 4 && kind <= 6 { // a list can name one text many times, and each gets a copy
+		p.room -= size
+	}
+	if p.room < 0 || kind >= 10 && size > p.budget {
+		return nil, ErrFormat
 	}
 	refs := func(n int) []uint64 {
 		out := make([]uint64, n)

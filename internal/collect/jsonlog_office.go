@@ -177,7 +177,7 @@ func officeEvent(tag string, r record) *core.SecurityEvent {
 		}
 		scope := ""
 		if strings.HasSuffix(operation, "mailboxfolderpermission") {
-			if !strings.EqualFold(who, "default") && !strings.EqualFold(who, "anonymous") || strings.Contains(strings.ToLower(mailbox), `:\calendar`) {
+			if !strings.EqualFold(who, "default") && !strings.EqualFold(who, "anonymous") || isOfficeCalendar(mailbox, settingOf(settings, "AccessRights")) {
 				return nil // people share calendars, and single folders with each other
 			}
 			scope = "everybody"
@@ -189,6 +189,18 @@ func officeEvent(tag string, r record) *core.SecurityEvent {
 		return about("permission_grant", "a link opens a file to everybody", by, map[string]string{"shared_with": "everybody", "shared_file": r.text("ObjectId"), "granted_by": by})
 	}
 	return nil
+}
+
+// officeCalendars are the first letters of the calendar folder, which has its
+// name in the language of the mailbox.
+var officeCalendars = []string{"calend", "kalend", "kalenteri", "agenda", "naptár", "takvim", "календар", "ημερολόγιο", "予定表", "日历", "日曆", "行事曆", "일정", "ปฏิทิน", "לוח שנה", "التقويم", "lịch"}
+
+// isOfficeCalendar knows a calendar by its name, or by a right that only
+// calendars have.
+func isOfficeCalendar(mailbox, right string) bool {
+	_, folder, _ := strings.Cut(strings.ToLower(mailbox), `:\`)
+	return strings.EqualFold(right, "AvailabilityOnly") || strings.EqualFold(right, "LimitedDetails") ||
+		slices.ContainsFunc(officeCalendars, func(name string) bool { return strings.HasPrefix(folder, name) })
 }
 
 func officeRuleText(settings []officeSetting, wanted func(name string) bool) string {

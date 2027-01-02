@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/1sec-project/1sec/internal/collect"
 	"github.com/1sec-project/1sec/internal/core"
 	"github.com/rs/zerolog"
 )
@@ -41,6 +42,7 @@ type SyslogServer struct {
 	received    uint64
 	senders     map[string]uint64 // at most maxCountedSenders
 	signIns     core.SignInLog
+	sshTries    collect.SSHTries
 }
 
 const maxCountedSenders = 4096 // more than the source watch remembers
@@ -331,6 +333,11 @@ func (s *SyslogServer) parsedEvent(parsed *syslogMessage, raw, sourceIP string) 
 			event.Type = "syslog_event" // names in it come from strangers, so nobody looks for words
 			return event
 		}
+	}
+
+	if pid := strings.Trim(parsed.ProcID, "-"); pid != "" && core.IsSSHLogProgram(parsed.AppName) &&
+		s.sshTries.Told(sourceIP+"\x00"+parsed.Hostname+"\x00"+pid, parsed.Message) {
+		event.Type = "syslog_event" // the refusal before it has told of this try
 	}
 
 	// Extract structured fields (username, source IP, process info) from message

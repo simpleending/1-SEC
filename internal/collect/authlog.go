@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/1sec-project/1sec/internal/core"
 	"github.com/rs/zerolog"
@@ -20,6 +21,7 @@ type AuthLogCollector struct {
 	tag     string
 	stop    func()
 	servers core.SignInLog
+	tries   SSHTries
 	ownLog  bool // the file belongs to one of these servers, so a line without its head is the rest of a text
 }
 
@@ -43,6 +45,40 @@ var (
 	// the client, so only the last "from" counts.
 	sshPAMFailRe = regexp.MustCompile(`^error: PAM: .+? for (?:illegal user )?(.*) from (\S+)$`)
 )
+
+// SSHTries keeps a try with a refused account from counting twice. sshd writes
+// "User bob from 192.0.2.7 not allowed because", and after it "Failed password for
+// invalid user bob" when a password comes. Without one, only the first is written.
+type SSHTries struct {
+	mu      sync.Mutex
+	refused map[string]bool
+}
+
+const maxRefusedTries = 4096 // that wait for a password
+
+// Told is true when an earlier record told of the same try. process names the
+// process of sshd, and may be empty.
+func (t *SSHTries) Told(process, message string) bool {
+	peer, valid := core.SSHAuthPeer(message)
+	if process == "" || !valid {
+		return false
+	}
+	key := process + "\x00" + peer + "\x00" + core.SSHAuthUser(message)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if strings.HasPrefix(message, "User ") {
+		if t.refused == nil || len(t.refused) >= maxRefusedTries {
+			t.refused = map[string]bool{}
+		}
+		t.refused[key] = true
+		return false
+	}
+	if !t.refused[key] || !strings.HasPrefix(message, "Failed ") || !strings.Contains(message, " for invalid user ") {
+		return false
+	}
+	delete(t.refused, key) // the next password is another try
+	return true
+}
 
 func NewAuthLogCollector(path, tag string) *AuthLogCollector {
 	if tag == "" {
@@ -82,21 +118,22 @@ func (c *AuthLogCollector) parseLine(line string) *core.SecurityEvent {
 
 	sudo, isSudo := readSudoLine(line)
 	message, fromSSH := core.SSHLogMessage(line)
-	pam, fromPAM := core.PAMAuth{}, false
+	pam, fromPAM, process := core.PAMAuth{}, false, ""
 	if head := logLineRe.FindStringSubmatchIndex(line); head != nil {
 		program, text := line[head[2]:head[3]], strings.TrimSpace(line[head[1]:])
+		process = strings.Trim(line[head[3]:head[1]], "[]: \t")
 		if slices.Contains(accountPrograms, path.Base(program)) {
 			if event := c.accountEvent(path.Base(program), text, line); event != nil {
 				return event
 			}
 		}
 		if pam, fromPAM = core.ReadPAMAuth(program, text); !fromPAM {
-			if signIn, ok, known := c.servers.Read("syslog", program, strings.Trim(line[head[3]:head[1]], "[]: \t"), text); known {
+			if signIn, ok, known := c.servers.Read("syslog", program, process, text); known {
 				return c.serverEvent(signIn, ok, line)
 			}
 		}
 	}
-	if pam.Echo || fromSSH && core.SSHGoodbye(message) {
+	if pam.Echo || fromSSH && (core.SSHGoodbye(message) || c.tries.Told(process, message)) {
 		return nil
 	}
 	switch {

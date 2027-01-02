@@ -24,6 +24,11 @@ type pollLoop struct {
 	last     atomic.Pointer[remotePollReceipt]
 }
 
+// A place that moved without anything new is written only so often.
+const pollSaveEvery = 10 * time.Minute
+
+var errManyPages = errors.New("there are more pages than one poll may read")
+
 func (p *pollLoop) start(ctx context.Context, poll func(context.Context) string) {
 	ctx, p.cancel = context.WithCancel(ctx)
 	p.done = make(chan struct{})

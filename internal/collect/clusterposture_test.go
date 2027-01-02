@@ -161,6 +161,25 @@ func TestClusterPosture(t *testing.T) {
 	}
 }
 
+func TestClusterFindingThatGetsWorseIsToldAgain(t *testing.T) {
+	level := ""
+	c := NewClusterPostureCollector("/read.conf", "")
+	c.run = func(context.Context, clustercheck.Options) (*filecheck.Report, string, error) {
+		return look("k8s-service-open " + level + " Service shop/web"), "shop", nil
+	}
+	sent := 0
+	for i, step := range []struct {
+		level string
+		sent  int
+	}{{"low", 0}, {"low", 0}, {"high", 1}, {"high", 1}, {"medium", 1}} {
+		level = step.level
+		state := c.poll(t.Context(), func(*core.SecurityEvent) error { sent++; return nil }, zerolog.Nop())
+		if state != "current" || sent != step.sent {
+			t.Errorf("look %d, %s: %d events, %s", i+1, level, sent, state)
+		}
+	}
+}
+
 func TestClusterPostureSettings(t *testing.T) {
 	check := func(kind, finding string) error {
 		return core.CollectorsConfig{Enabled: true, Sources: []core.CollectorConfig{{Type: kind, LogPath: "pod"}},

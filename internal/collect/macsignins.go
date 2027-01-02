@@ -30,6 +30,7 @@ const (
 	macLog      = "/usr/bin/log"
 	macLogStamp = "2006-01-02 15:04:05.999999-0700"
 	macMaxGap   = 24 * time.Hour // macOS keeps these records only for a short time
+	macMaxEarly = 20000          // new records that wait while the old ones are read
 )
 
 // The server was one program up to macOS 14. System Integrity Protection guards
@@ -150,10 +151,22 @@ func (c *JournalCollector) followMac(ctx context.Context, seen *lru.Cache[string
 	if err != nil {
 		return read, err
 	}
-	failed := false
-	for line := range old {
-		if !failed && !each(line, from) {
-			failed = true
+	failed, next := false, live
+	for old != nil {
+		select {
+		case line, open := <-old:
+			if !open {
+				old = nil
+			} else if !failed && !each(line, from) {
+				failed = true
+			}
+		case line, open := <-next: // macOS drops records that nobody takes
+			if open {
+				early = append(early, line)
+			}
+			if !open || len(early) >= macMaxEarly {
+				next = nil
+			}
 		}
 	}
 	if err := waitOld(); err != nil {

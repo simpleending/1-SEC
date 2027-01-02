@@ -268,7 +268,8 @@ Each is told once a day for each person. A finding that Microsoft or an administ
 - Somebody who switches on a role they are allowed to use for some hours (PIM activation) gives no alert. A new role for a person does, also through PIM.
 - No record starts an action on this computer, because the address in it called Microsoft.
 - A group that gives administrator rights is not recognised. Name such people under [`admin_accounts`](#administrator-roles).
-- If the engine was away, it reads one hour of the log per step and at most the last 7 days.
+- If the engine was away, it reads one hour of the log per step, or less when there is very much in it, and at most the last 7 days.
+- `log_off` only tells about the missing sign-in log and raises no alert.
 - Only the worldwide Microsoft cloud is supported, not the ones for China or the US government.
 - This was tested with the records in Microsoft's documentation, not with a live tenant.
 
@@ -300,7 +301,7 @@ collectors:
     - {type: office365, log_path: 00000000-0000-0000-0000-000000000000}   # the tenant ID
 ```
 
-At the first start, 1-SEC asks Microsoft to hand out the logs `Audit.Exchange` and `Audit.SharePoint` to your app. This is the only thing it changes. The first records can take up to 12 hours, and later ones often come an hour or more after the event. If the engine was away, it reads on, at most 7 days back.
+At the first start, 1-SEC asks Microsoft to hand out the logs `Audit.Exchange` and `Audit.SharePoint` to your app. It asks again when somebody switches this off while the source is set up, and writes that to its log. To stop it for good, remove the source or the permission of the app. This is the only thing it changes. The first records can take up to 12 hours, and later ones often come an hour or more after the event. If the engine was away, it reads on, at most 7 days back.
 
 **Exported files.** The `json` collector reads the same records from a file. In PowerShell for Exchange Online:
 
@@ -313,6 +314,8 @@ Search-UnifiedAuditLog -StartDate (Get-Date).AddDays(-1) -EndDate (Get-Date) -Re
 Put finished files into a folder and name it with `whole_files: true`, see [Cloud and Kubernetes audit logs](connect-your-systems.md#cloud-and-kubernetes-audit-logs).
 
 - The alerts only tell. They never block an address or stop an account.
+- The state `log_off` means that Microsoft does not hand out at least one of the two logs. Check step 1 and the permission of the app. 1-SEC asks again every 15 minutes.
+- A file of records that cannot be read is tried five times, or for about an hour when Microsoft reports a fault of its own. Then 1-SEC leaves it out, writes that to its log and goes on.
 - Microsoft does not describe what its record of a rule made in Outlook (`UpdateInboxRules`) holds. 1-SEC reads the parts that are known.
 - Sign-ins come from the source `entra`, not from here.
 - Only the worldwide Microsoft cloud is supported.

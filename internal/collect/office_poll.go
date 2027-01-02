@@ -43,6 +43,9 @@ type OfficeCollector struct {
 	seen      *lru.Cache[string, struct{}]
 	notBefore time.Time
 	asked     map[string]time.Time
+	tries     map[string]int // failed tries to read a file of records
+	saved     time.Time
+	span      time.Duration // when officeWindow holds too many files for one poll
 }
 
 type officeState struct {
@@ -59,6 +62,8 @@ const (
 	officeMaxBehind = 7*24*time.Hour - 30*time.Minute
 	officeOverlap   = 30 * time.Minute
 	officeAskAgain  = 15 * time.Minute // as Microsoft asks for
+	officeTries     = 5                // to read the same file of records
+	officeTriesDown = 60               // the same when Microsoft says that the fault is on its side
 )
 
 var (
@@ -71,7 +76,7 @@ func NewOfficeCollector(tenant, tag string) *OfficeCollector {
 	tag = cmp.Or(tag, "office365")
 	api := NewEntraCollector(tenant, tag)
 	api.graph = "https://manage.office.com"
-	return &OfficeCollector{pollLoop: pollLoop{interval: time.Minute, pause: oktaCatchUpPause}, api: api, tag: tag, seen: seen, asked: map[string]time.Time{}}
+	return &OfficeCollector{pollLoop: pollLoop{interval: time.Minute, pause: oktaCatchUpPause}, api: api, tag: tag, seen: seen, asked: map[string]time.Time{}, tries: map[string]int{}}
 }
 
 func (c *OfficeCollector) Name() string { return "office365:" + c.api.tenant }
@@ -123,8 +128,10 @@ func (c *OfficeCollector) poll(ctx context.Context, publish func(*core.SecurityE
 	}
 	changed := false
 	defer func() {
-		if changed {
+		if changed || now.Sub(c.saved).Abs() >= pollSaveEvery {
+			c.saved = now
 			if err := savePollState(c.stateFile, officeState{officeStateVers, c.state.Cursor, c.seen.Keys()}); err != nil {
+				c.saved = time.Time{}
 				logger.Error().Err(err).Str("source", c.Name()).Msg("the place in the Microsoft 365 log cannot be saved; events may repeat after a restart")
 				if state == "current" {
 					state = "checkpoint_failed"
@@ -150,7 +157,7 @@ func (c *OfficeCollector) poll(ctx context.Context, publish func(*core.SecurityE
 	if oldest := now.Add(-officeMaxBehind); from.Before(oldest) {
 		from = oldest
 	}
-	if end := from.Add(officeWindow); end.Before(now) {
+	if end := from.Add(cmp.Or(c.span, officeWindow)); end.Before(now) {
 		to, behind = end, true
 	}
 	failed := func(err error) string {
@@ -165,18 +172,37 @@ func (c *OfficeCollector) poll(ctx context.Context, publish func(*core.SecurityE
 		return "fetch_failed"
 	}
 
-	whole, parts := true, 0
+	whole, cut, off, parts := true, false, false, 0
 	for _, log := range officeLogs {
 		found, all, err := c.list(ctx, log, from, to)
+		if errors.Is(err, errManyPages) {
+			if half := to.Sub(from) / 2; half > officeOverlap { // less would not move the place forward
+				c.span = half
+				logger.Info().Str("source", c.Name()).Str("log", log).Msg("Microsoft 365 has more records than one poll may read; 1-SEC asks again for half of the time")
+				return "catching_up"
+			}
+			cut, err = true, nil
+		}
 		var refused entraStatus
 		if errors.As(err, &refused) && (refused.reason == "AF20022" || refused.reason == "AF20023") {
+			again, stopped := !c.asked[log].IsZero(), refused.reason == "AF20023"
 			if now.Sub(c.asked[log]) >= officeAskAgain {
-				c.asked[log] = now
-				if err := c.api.get(ctx, http.MethodPost, c.feed()+"/subscriptions/start?"+url.Values{"contentType": {log}, "PublisherIdentifier": {c.api.tenant}}.Encode(), nil); err != nil {
+				err := c.api.get(ctx, http.MethodPost, c.feed()+"/subscriptions/start?"+url.Values{"contentType": {log}, "PublisherIdentifier": {c.api.tenant}}.Encode(), nil)
+				if err != nil && (!errors.As(err, &refused) || refused.wait > 0) {
 					return failed(err)
 				}
-				logger.Info().Str("source", c.Name()).Str("log", log).Msg("asked Microsoft to hand out this log from now on; the first records can take up to 12 hours")
+				c.asked[log] = now
+				switch {
+				case err != nil:
+					again = true
+					logger.Error().Err(err).Str("source", c.Name()).Str("log", log).Msg("Microsoft does not hand out this log, so nothing in it is checked; is auditing on for the company, and may the app read it?")
+				case stopped:
+					logger.Warn().Str("source", c.Name()).Str("log", log).Msg("somebody switched off at Microsoft that this log is handed out; 1-SEC switched it on again")
+				default:
+					logger.Info().Str("source", c.Name()).Str("log", log).Msg("asked Microsoft to hand out this log from now on; the first records can take up to 12 hours")
+				}
 			}
+			off = off || again // after the first request it should be there
 			continue
 		}
 		if err != nil {
@@ -192,13 +218,18 @@ func (c *OfficeCollector) poll(ctx context.Context, publish func(*core.SecurityE
 			}
 			var records []json.RawMessage
 			if err := c.api.get(ctx, http.MethodGet, part.Address, &records); err != nil {
-				if errors.As(err, &refused) && refused.reason == "AF20051" { // it is older than 7 days
-					whole = false
-					c.seen.Add(part.ID, struct{}{})
-					continue
+				if !c.leaveOut(part.ID, err) {
+					return failed(err)
 				}
-				return failed(err)
+				if n := c.tries[part.ID]; n > 0 {
+					logger.Error().Err(err).Str("source", c.Name()).Str("file", part.ID).Int("tries", n).Msg("a file of Microsoft 365 records could not be read and is left out; it was not checked")
+				}
+				delete(c.tries, part.ID)
+				c.seen.Add(part.ID, struct{}{})
+				whole, changed = false, true
+				continue
 			}
+			delete(c.tries, part.ID)
 			for _, data := range records {
 				var raw record
 				if json.Unmarshal(data, &raw) != nil || !isOffice(raw) {
@@ -227,15 +258,49 @@ func (c *OfficeCollector) poll(ctx context.Context, publish func(*core.SecurityE
 			changed = true
 		}
 	}
-	c.state.Cursor, changed = to, true
+	c.state.Cursor = to
+	if !behind {
+		c.span = 0
+	}
 	switch {
+	case cut:
+		logger.Error().Str("source", c.Name()).Msg("Microsoft 365 has more records than one poll may read, also in a short time; some were left out")
+		return "partial_response"
 	case !whole:
 		logger.Error().Str("source", c.Name()).Msg("some Microsoft 365 records were unreadable or no longer there; they were left out")
 		return "partial_response"
 	case behind:
 		return "catching_up"
+	case off:
+		return "log_off"
 	}
 	return "current"
+}
+
+// leaveOut counts the tries to read a file of records. It is true when a better
+// answer is no longer expected. A lost connection and a request to wait do not
+// count.
+func (c *OfficeCollector) leaveOut(id string, err error) bool {
+	var refused entraStatus
+	var syntax *json.SyntaxError
+	var kind *json.UnmarshalTypeError
+	most := officeTries
+	switch {
+	case errors.As(err, &refused):
+		if refused.reason == "AF20051" { // it is older than 7 days
+			return true
+		}
+		if refused.wait > 0 {
+			return false
+		}
+		if refused.code >= http.StatusInternalServerError {
+			most = officeTriesDown
+		}
+	case !errors.As(err, &syntax) && !errors.As(err, &kind) && !errors.Is(err, errEntraTooLarge):
+		return false
+	}
+	c.tries[id]++
+	return c.tries[id] >= most
 }
 
 type officePart struct {
@@ -243,14 +308,15 @@ type officePart struct {
 	Address string `json:"contentUri"`
 }
 
-// list names the parts of a log that became ready in a time span.
+// list names the parts of a log that became ready in a time span. With
+// errManyPages they are not all.
 func (c *OfficeCollector) list(ctx context.Context, log string, from, to time.Time) (parts []officePart, whole bool, err error) {
 	stamp := func(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05") }
 	base, whole := c.feed()+"/subscriptions/content", true
 	next := base + "?" + url.Values{"contentType": {log}, "startTime": {stamp(from)}, "endTime": {stamp(to)}, "PublisherIdentifier": {c.api.tenant}}.Encode()
 	for page := 0; next != ""; page++ {
 		if page == officeMaxPages {
-			return parts, false, nil
+			return parts, whole, errManyPages
 		}
 		var found []officePart
 		if err := c.api.get(ctx, http.MethodGet, next, &found); err != nil {

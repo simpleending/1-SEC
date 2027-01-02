@@ -150,6 +150,13 @@ func (c *AWSPostureCollector) Start(ctx context.Context, bus *core.EventBus, log
 	go func() {
 		defer close(c.done)
 		defer func() { c.lastPoll.Store(&remotePollReceipt{time.Now(), "stopped"}) }()
+		// The next round is hours away, so the first one waits for the keys.
+		if !c.signIn.waitForKeys(ctx, func(err error) {
+			logger.Error().Err(err).Msg("AWS posture waits for its keys; nothing was read yet")
+			c.lastPoll.Store(&remotePollReceipt{time.Now(), "fetch_failed"})
+		}) {
+			return
+		}
 		ticker := time.NewTicker(c.interval)
 		defer ticker.Stop()
 		for {

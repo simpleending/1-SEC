@@ -232,6 +232,7 @@ type fakeGraph struct {
 	status  map[string]int
 	queries []string
 	signIns int
+	most    time.Duration // the sign-in log of a longer time has pages without end
 }
 
 func newFakeGraph(t *testing.T) (*fakeGraph, func(dir string) *EntraCollector) {
@@ -258,6 +259,17 @@ func newFakeGraph(t *testing.T) (*fakeGraph, func(dir string) *EntraCollector) {
 			w.Header().Set("Retry-After", "120")
 			w.WriteHeader(code)
 			return
+		}
+		if words := strings.Fields(r.URL.Query().Get("$filter")); f.most != 0 && log == "signIns" { // field ge time and field le time
+			from, err1 := time.Parse(time.RFC3339, words[2])
+			to, err2 := time.Parse(time.RFC3339, words[6])
+			if err1 != nil || err2 != nil {
+				t.Error(words)
+			}
+			if to.Sub(from) > f.most {
+				_, _ = fmt.Fprintf(w, `{"@odata.nextLink":%q,"value":[]}`, f.URL+r.URL.String())
+				return
+			}
 		}
 		if len(f.pages[log]) == 0 {
 			_, _ = w.Write([]byte(`{"value":[]}`))
@@ -319,6 +331,102 @@ func TestEntraPoller(t *testing.T) {
 	c.state.Cursor = time.Now().Add(-30 * 24 * time.Hour)
 	if _, state := readEntra(c); state != "catching_up" || time.Since(c.state.Cursor) > entraMaxBehind {
 		t.Fatal(state, c.state.Cursor)
+	}
+}
+
+// The findings of Microsoft are an extra. They must not hold up the sign-ins,
+// and a fault must not make them skip anything.
+func TestEntraFindingsMayFail(t *testing.T) {
+	f, start := newFakeGraph(t)
+	const risks = "/v1.0/" + entraRisks
+	c := start(t.TempDir())
+	for _, code := range []int{http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusNotFound} {
+		f.status[risks] = code
+		c.seen.Purge()
+		c.state.Cursor, c.state.Risks, c.askRisks = time.Now().Add(-30*time.Minute), time.Time{}, time.Time{}
+		place := c.state.Cursor
+		f.pages["signIns"] = []string{`{"value":[` + entraSignIn() + `]}`}
+		if events, state := readEntra(c); state != "current" || len(events) != 1 {
+			t.Fatal("the sign-ins must come", code, state, events)
+		}
+		if !c.state.Cursor.After(place) || !c.state.Risks.Equal(place) || !time.Now().Before(c.askRisks) {
+			t.Fatal(code, place, c.state.Cursor, c.state.Risks, c.askRisks)
+		}
+	}
+	asked := len(f.queries)
+	if _, state := readEntra(c); state != "current" || len(f.queries) != asked+2 {
+		t.Fatal("asked again at once", state, f.queries[asked:])
+	}
+	delete(f.status, risks)
+	c.askRisks = time.Time{}
+	if _, state := readEntra(c); state != "current" || !c.state.Risks.Equal(c.state.Cursor) {
+		t.Fatal(state, c.state.Risks, c.state.Cursor)
+	}
+}
+
+func TestEntraManyRecords(t *testing.T) {
+	f, start := newFakeGraph(t)
+	c := start("")
+	f.most = 40 * time.Minute
+	f.pages["signIns"] = []string{`{"value":[` + entraSignIn() + `]}`}
+	c.state.Cursor = time.Now().Add(-50 * time.Minute)
+	place := c.state.Cursor
+	if events, state := readEntra(c); state != "catching_up" || len(events) != 0 || !c.state.Cursor.Equal(place) {
+		t.Fatal("the place must stay", state, events, c.state.Cursor.Sub(place))
+	}
+	if events, state := readEntra(c); state != "catching_up" || len(events) != 1 || !c.state.Cursor.After(place) {
+		t.Fatal(state, events, c.state.Cursor.Sub(place))
+	}
+	state := ""
+	for range 5 {
+		if _, state = readEntra(c); state == "current" {
+			break
+		}
+	}
+	if state != "current" || c.span != 0 {
+		t.Fatal(state, c.span)
+	}
+	// Also a minute holds too many: say so and go on.
+	f.most = time.Second
+	if _, state := readEntra(c); state != "partial_response" {
+		t.Fatal(state)
+	}
+}
+
+// A place without news is not written each minute.
+func TestEntraAndOfficeWriteTheirPlaceSeldom(t *testing.T) {
+	_, startEntra := newFakeGraph(t)
+	f, startOffice := newFakeOffice(t)
+	entra, office := startEntra(t.TempDir()), startOffice(t.TempDir())
+	for name, c := range map[string]struct {
+		file  string
+		poll  func() string
+		saved *time.Time
+	}{
+		"Entra ID":      {entra.stateFile, func() string { _, state := readEntra(entra); return state }, &entra.saved},
+		"Microsoft 365": {office.stateFile, func() string { _, state := readOffice(office); return state }, &office.saved},
+	} {
+		written := func(what string, want bool) {
+			t.Helper()
+			if state := c.poll(); state != "current" {
+				t.Fatal(name, what, state)
+			}
+			if _, err := os.Stat(c.file); (err == nil) != want {
+				t.Errorf("%s, %s: %v", name, what, err)
+			}
+			_ = os.Remove(c.file)
+		}
+		written("the first time", true)
+		written("nothing new", false)
+		*c.saved = c.saved.Add(-pollSaveEvery)
+		written("ten minutes later", true)
+	}
+	f.add("one", officeRecord("New-InboxRule", "a@corp.example", nil, "DeleteMessage", "True"))
+	if users, _ := readOffice(office); len(users) != 1 {
+		t.Fatal(users)
+	}
+	if _, err := os.Stat(office.stateFile); err != nil {
+		t.Error("news must be written at once:", err)
 	}
 }
 

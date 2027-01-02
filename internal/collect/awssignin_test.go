@@ -1,6 +1,7 @@
 package collect
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -168,6 +170,47 @@ func TestAWSSignInFails(t *testing.T) {
 				t.Error("started without any way to sign in")
 			}
 		})
+	}
+}
+
+// At the start of a machine the network can come later. That is no reason to stop
+// the engine, but a machine without a role is.
+func TestAWSSignInWaitsForTheInstanceService(t *testing.T) {
+	again := awsAskAgain
+	awsAskAgain = time.Millisecond
+	t.Cleanup(func() { awsAskAgain = again })
+	awsNoKeys(t)
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "")
+	var asked atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if asked.Add(1) <= 3 {
+			panic(http.ErrAbortHandler) // the connection ends without an answer
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+	now := time.Now()
+	s := newAWSSignIn("")
+	s.instanceAddress = server.URL
+	s.now = func() time.Time { now = now.Add(time.Minute); return now } // a failed try is remembered for a while
+	if err := s.start(); err != nil {
+		t.Fatal("the engine would end:", err)
+	}
+	waited := 0
+	if !s.waitForKeys(t.Context(), func(err error) {
+		if waited++; !errors.Is(err, errNoAWSAnswer) {
+			t.Error(err)
+		}
+	}) || waited != 2 || asked.Load() != 4 {
+		t.Errorf("waited %d times, asked %d times", waited, asked.Load())
+	}
+	if err := s.start(); !errors.Is(err, errNoAWSKeys) {
+		t.Errorf("a machine without a role: %v", err)
+	}
+	asked.Store(0)
+	stopped, stop := context.WithCancel(t.Context())
+	if s.waitForKeys(stopped, func(error) { stop() }) {
+		t.Error("it went on after the stop")
 	}
 }
 
