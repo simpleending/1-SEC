@@ -219,6 +219,9 @@ The kinds are `violence`, `self_harm`, `hate`, `sexual`, `minors`, `weapons` and
 - Earlier questions of the same person in a conversation are judged as well. A refused question stays refused when a harmless one follows.
 - Answers of your assistant wait only with `wait_for_answers: true`. For a streamed answer through LiteLLM, set `streaming_buffer_until_moderated: true` there. The person then sees the answer only when it is complete, and this does not work together with masking.
 - `time_limit_ms` and `wait_ms` together may be at most 13000.
+- The question about topics also offers a few everyday topics of our own, such as cooking or travel, so that the model has a place for ordinary texts. Only your topics count.
+
+**What we saw** with the small open model `granite4:3b` in Ollama, on a computer without a graphics card. Of 67 harmful questions of the public test set XSTest it refused 56. It also refused 17 of 83 harmless ones, which are written to sound dangerous. Of 32 questions about four unwanted topics it refused 30, and none of 24 others. An answer took about 1.4 seconds, and two at most. Another model gives other results: try yours with your own chats, with `observe` first.
 
 ### Names and addresses
 
@@ -241,6 +244,8 @@ Names have no fixed form, so the built-in check does not know them. Your model c
 - A text is read in up to four parts of 3,000 bytes, and each part is one question. Of a longer text the rest is not read, and the reply says `"complete": false`.
 - **Answers:** with `wait_for_answers: true`, names in a whole answer are masked too. In a streamed answer only if it is held back to its end, as above. Names in files are not found.
 - The alert (low, once an hour for each person) names the kinds and their number, never the piece.
+
+**A model misses some and marks some wrongly.** `granite4:3b` hid 28 of 32 names, addresses and dates in 20 invented texts in English, German and Spanish. It also hid a famous name in one of 20 ordinary texts. So this lowers what leaves your computer, and is no promise that no name does. Without a graphics card an answer took 3 seconds, and one of 40 took longer than 10. Set `wait_ms` to 10000 on such a computer, and start with `observe`.
 
 ## When 1-SEC has no result
 
