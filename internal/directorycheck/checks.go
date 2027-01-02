@@ -18,6 +18,8 @@ const (
 	oldAdminKey       = 365 * day
 	oldTicketKey      = 180 * day
 	unusedAdmin       = 90 * day
+	unusedAccount     = 90 * day
+	usualDelay        = 14 * day // of lastLogonTimestamp, if the domain sets nothing else
 	newAccount        = 30 * day
 	namesInText       = 10
 	maxListedAccounts = 1000
@@ -60,10 +62,20 @@ var checks = []check{
 	{"directory_replication", "Only domain controllers and administrators can copy the passwords", "Take the right \"Replicating Directory Changes All\" away. A server that syncs the directory, such as Entra Connect, can need it: protect it like a domain controller", checkCopy},
 }
 
+// ordinaryChecks run only when somebody asks for them.
+var ordinaryChecks = []check{
+	{"unused_accounts", "Every ordinary account is in use", "Ask who owns them, and disable those that nobody needs. Delete them later, when nobody missed them", checkUnusedAccounts},
+	{"people_password_expires", "Passwords of ordinary people expire", "Turn off \"Password never expires\", or set a maximum age in the password policy. A second factor for everybody and a check for leaked passwords are a good reason to accept this", checkPeopleExpiry},
+}
+
 // Run does all checks. The same directory and time give the same results.
 func (d *Directory) Run(now time.Time) []Result {
-	results := make([]Result, 0, len(checks))
-	for _, c := range checks {
+	todo := checks
+	if d.Ordinary {
+		todo = slices.Concat(checks, ordinaryChecks)
+	}
+	results := make([]Result, 0, len(todo))
+	for _, c := range todo {
 		f := unknown("only an Active Directory has this")
 		if d.active || c.id == "anonymous_read" {
 			f = c.run(d, now)
@@ -106,18 +118,22 @@ func (d *Directory) judge(which func(*account) bool, bad func(*account) (bad, kn
 	}
 	switch {
 	case len(names) > 0:
-		slices.Sort(names)
-		detail := fmt.Sprintf("%d %s: %s", len(names), text, strings.Join(names[:min(len(names), namesInText)], ", "))
-		if more := len(names) - namesInText; more > 0 {
-			detail += fmt.Sprintf(" and %d more", more)
-		}
-		return finding{hostcheck.Fail, detail, names}
+		return named(names, text)
 	case len(d.accounts) == 0:
 		return unknown("no account was read")
 	case dark > 0:
 		return unknown("the directory does not say enough about %d accounts", dark)
 	}
 	return pass("%s (%d looked at)", good, seen)
+}
+
+func named(names []string, text string) finding {
+	slices.Sort(names)
+	detail := fmt.Sprintf("%d %s: %s", len(names), text, strings.Join(names[:min(len(names), namesInText)], ", "))
+	if more := len(names) - namesInText; more > 0 {
+		detail += fmt.Sprintf(" and %d more", more)
+	}
+	return finding{hostcheck.Fail, detail, names}
 }
 
 func person(a *account) bool { return a.enabled() && !a.computer && !a.managed }
@@ -225,9 +241,7 @@ func checkAdminPasswords(d *Directory, now time.Time) finding {
 }
 
 func checkUnusedAdmins(d *Directory, now time.Time) finding {
-	// An account that never signed in has no date at all. So the date must be
-	// there for others before its absence says anything.
-	dated := slices.ContainsFunc(d.accounts, func(a *account) bool { return a.lastUsed.known })
+	dated := d.dated()
 	return d.judgeAdmins(func(a *account) (bool, bool) {
 		switch {
 		case !dated || !a.lastUsed.known && a.created.IsZero():
@@ -237,6 +251,76 @@ func checkUnusedAdmins(d *Directory, now time.Time) finding {
 		}
 		return now.Sub(a.lastUsed.at) > unusedAdmin, true
 	}, "administrators did not sign in for 90 days, or never", "every administrator signed in during the last 90 days")
+}
+
+// dated is true when the directory writes down sign-ins. An account that never
+// signed in has no date at all. So the date must be there for others before its
+// absence says anything.
+func (d *Directory) dated() bool {
+	return slices.ContainsFunc(d.accounts, func(a *account) bool { return a.lastUsed.known })
+}
+
+// judgeOrdinary goes through the people and services that are no administrators.
+func (d *Directory) judgeOrdinary(which func(*account) bool, bad func(*account) (bool, bool), text, good string) finding {
+	admins, why := d.admins()
+	if admins == nil {
+		return unknown("%s", why)
+	}
+	return d.judge(func(a *account) bool { return person(a) && !admins[a] && which(a) }, func(a *account) (bool, bool) {
+		if a.partly { // it can be an administrator through a group that was not read
+			return false, false
+		}
+		return bad(a)
+	}, text, good)
+}
+
+func checkUnusedAccounts(d *Directory, now time.Time) finding {
+	if !d.dated() {
+		return unknown("the directory does not say when accounts were used")
+	}
+	if d.lateBy == 0 {
+		return unknown("the domain does not write down the last sign-in (msDS-LogonTimeSyncInterval is 0)")
+	}
+	days := func(t time.Duration) int { return int(t / day) }
+	between := 0
+	f := d.judgeOrdinary(func(*account) bool { return true }, func(a *account) (bool, bool) {
+		if !a.lastUsed.known || a.lastUsed.at.IsZero() {
+			return now.Sub(a.created) > newAccount, !a.created.IsZero()
+		}
+		quiet := now.Sub(a.lastUsed.at)
+		if quiet > unusedAccount && quiet <= unusedAccount+d.lateBy {
+			between++
+		}
+		return quiet > unusedAccount+d.lateBy, true
+	}, "ordinary accounts were not used for 90 days, or never", "no ordinary account was unused for 90 days")
+	late := fmt.Sprintf("Domain controllers write the last sign-in up to %d days late, so only dates more than %d days old count", days(d.lateBy), days(unusedAccount+d.lateBy))
+	if between > 0 {
+		late += fmt.Sprintf(". For %d more accounts the date is between 90 and %d days old, which does not decide it", between, days(unusedAccount+d.lateBy))
+		if f.status == hostcheck.Pass {
+			f = unknown("no account is surely unused")
+		}
+	}
+	if f.accounts != nil || between > 0 || f.status == hostcheck.Pass {
+		f.detail += ". " + late
+	}
+	return f
+}
+
+func checkPeopleExpiry(d *Directory, _ time.Time) finding {
+	// An account with a service name belongs to a program: service_password_age looks at it.
+	f := d.judgeOrdinary(func(a *account) bool { return !a.hasService }, func(a *account) (bool, bool) { return a.flags&flagNeverExpires != 0, true },
+		"ordinary people have a password that never expires", "nobody has the mark \"Password never expires\"")
+	switch {
+	case d.expiry == neverExpires:
+		text := "the password policy of the domain sets no maximum age, so no password expires unless another policy says so"
+		if f.status == hostcheck.Fail {
+			text += ". Also, " + f.detail
+		}
+		return finding{hostcheck.Fail, text, f.accounts}
+	case d.expiry == expiryUnknown && f.status == hostcheck.Pass:
+		return unknown("%s, but the directory does not say whether its password policy sets a maximum age", f.detail)
+	}
+	return f
 }
 
 func checkTicketKey(d *Directory, now time.Time) finding {

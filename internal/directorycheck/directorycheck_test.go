@@ -196,7 +196,7 @@ func TestMissingFactsAreUnknown(t *testing.T) {
 			user("anna", 1102, 512), user("svc", 1103, 512, "servicePrincipalName", "HTTP/x")},
 	} {
 		d := build(entries...)
-		d.active = true
+		d.active, d.Ordinary = true, true
 		for _, r := range d.Run(now) {
 			asked := name == "no dates, no groups" && (r.ID == "kerberos_preauthentication" || r.ID == "unconstrained_delegation")
 			if r.ID != "anonymous_read" && !asked && r.Status != hostcheck.Unknown {
@@ -205,7 +205,7 @@ func TestMissingFactsAreUnknown(t *testing.T) {
 		}
 	}
 	d := build(goodDomain()...)
-	d.cut, d.anonymous = true, nil
+	d.cut, d.anonymous, d.Ordinary = true, nil, true
 	for _, r := range d.Run(now) {
 		if r.Status == hostcheck.Pass {
 			t.Errorf("%s passes although not everything was read", r.ID)
@@ -328,5 +328,96 @@ func TestSmallParts(t *testing.T) {
 	}
 	if e := entry("", "memberOf;range=1500-*", "a"); e.Partial {
 		t.Error("the last part of a list")
+	}
+}
+
+// ordinaryDomain is the good domain without the two habits of anna.
+func ordinaryDomain(more ...*Entry) *Directory {
+	entries := goodDomain()
+	entries[0].add("maxPwdAge", []byte("-36288000000000"))
+	entries[7] = user("anna", 1102, 512, "pwdLastSet", ago(900), "lastLogonTimestamp", ago(89))
+	entries[8].add("lastLogonTimestamp", []byte(ago(3)))
+	d := build(append(entries, more...)...)
+	d.Ordinary = true
+	return d
+}
+
+func TestOrdinaryAccountsAreOnlyLookedAtWhenAsked(t *testing.T) {
+	d := build(goodDomain()...)
+	if got := len(d.Run(now)); got != len(checks) {
+		t.Errorf("%d results without the option", got)
+	}
+	for _, r := range ordinaryDomain().Run(now) {
+		if r.Status != hostcheck.Pass || r.Fix != "" {
+			t.Errorf("%s: %s, %s", r.ID, r.Status, r.Detail)
+		}
+	}
+}
+
+func TestUnusedAccounts(t *testing.T) {
+	admin := "CN=Administrators,CN=Users," + domain
+	young := user("new", 2000, 512)
+	young.Attrs["whencreated"] = [][]byte{[]byte(now.AddDate(0, 0, -29).Format("20060102150405") + ".0Z")}
+	undated := user("x", 2000, 512)
+	delete(undated.Attrs, "whencreated")
+	cut := user("x", 2000, 512)
+	cut.Partial = true
+	for name, c := range map[string]struct {
+		entry       *Entry
+		status, who string
+		says        string
+	}{
+		"used 89 days ago":                 {user("x", 2000, 512, "lastLogonTimestamp", ago(89)), hostcheck.Pass, "", "more than 104 days"},
+		"the date can be 14 days late":     {user("x", 2000, 512, "lastLogonTimestamp", ago(100)), hostcheck.Unknown, "", "1 more accounts"},
+		"too old also when it is late":     {user("x", 2000, 512, "lastLogonTimestamp", ago(105)), hostcheck.Fail, "x", "up to 14 days late"},
+		"never, for a long time":           {user("x", 2000, 512), hostcheck.Fail, "x", "or never"},
+		"never, and the date is zero":      {user("x", 2000, 512, "lastLogonTimestamp", "0"), hostcheck.Fail, "x", "or never"},
+		"never, but new":                   {young, hostcheck.Pass, "", ""},
+		"never, and nobody knows its age":  {undated, hostcheck.Unknown, "", "does not say enough about 1"},
+		"maybe an administrator":           {cut, hostcheck.Unknown, "", "does not say enough about 1"},
+		"disabled":                         {user("x", 2000, 514), hostcheck.Pass, "", ""},
+		"a computer":                       {user("X$", 2000, 0x1000, "objectClass", "computer"), hostcheck.Pass, "", ""},
+		"an administrator is named before": {user("x", 2000, 512, "memberOf", admin), hostcheck.Pass, "", ""},
+	} {
+		r := statusOf(t, ordinaryDomain(c.entry).Run(now), "unused_accounts")
+		if r.Status != c.status || strings.Join(r.Accounts, ",") != c.who || !strings.Contains(r.Detail, c.says) {
+			t.Errorf("%s: %+v", name, r)
+		}
+	}
+	// The domain can set another delay, or write no date at all.
+	for days, want := range map[string]string{"30": hostcheck.Unknown, "5": hostcheck.Fail, "0": hostcheck.Unknown, "-1": hostcheck.Fail, "soon": hostcheck.Fail} {
+		d := ordinaryDomain(user("x", 2000, 512, "lastLogonTimestamp", ago(110)))
+		first := goodDomain()[0]
+		first.add("msDS-LogonTimeSyncInterval", []byte(days))
+		d.domainSID = ""
+		d.add(first)
+		if r := statusOf(t, d.Run(now), "unused_accounts"); r.Status != want {
+			t.Errorf("a delay of %s days: %+v", days, r)
+		}
+	}
+}
+
+func TestPeoplePasswordsThatNeverExpire(t *testing.T) {
+	with := func(age string, more ...*Entry) Result {
+		d := ordinaryDomain(more...)
+		d.expiry = readExpiry(age)
+		return statusOf(t, d.Run(now), "people_password_expires")
+	}
+	marked := user("x", 2000, 0x10200)
+	for name, c := range map[string]struct {
+		got               Result
+		status, who, says string
+	}{
+		"marked":                         {with("-36288000000000", marked), hostcheck.Fail, "x", "1 ordinary people"},
+		"marked, and no word of policy":  {with("", marked), hostcheck.Fail, "x", "1 ordinary people"},
+		"a service":                      {with("-36288000000000", user("x", 2000, 0x10200, "servicePrincipalName", "HTTP/x")), hostcheck.Pass, "", ""},
+		"disabled":                       {with("-36288000000000", user("x", 2000, 0x10202)), hostcheck.Pass, "", ""},
+		"the policy is not in the file":  {with(""), hostcheck.Unknown, "", "does not say whether"},
+		"the policy is zero":             {with("0"), hostcheck.Fail, "", "sets no maximum age"},
+		"the policy is the least number": {with("-9223372036854775808", marked), hostcheck.Fail, "x", "Also, 1 ordinary people"},
+	} {
+		if c.got.Status != c.status || strings.Join(c.got.Accounts, ",") != c.who || !strings.Contains(c.got.Detail, c.says) {
+			t.Errorf("%s: %+v", name, c.got)
+		}
 	}
 }

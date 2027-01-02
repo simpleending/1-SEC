@@ -50,6 +50,7 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 - New: 1-SEC reads QR codes in the pictures of a mail and checks their address like any other link.
 - New: `1sec check crypto` reads the certificates in Java and PKCS#12 key stores and in the Windows certificate store. It tries no password.
 - New: [`1sec check domain --certificates`](docs/optional-checks.md#see-who-got-certificates-for-your-domain) lists the certificates that issuers gave out for your domain, and with `--remember` only the new ones.
+- New: [`1sec check directory --ordinary`](docs/host-check.md#look-at-ordinary-accounts-too) names enabled ordinary accounts that nobody used for 90 days, and people whose passwords never expire. It allows for the days that a domain controller writes the last sign-in late.
 - New: `1sec check domain --age` and the setting `mail.domain_age` ask the registry how old a mail domain is. Off by default, because the registry learns which name you look at.
 
 ### Programs, files and ransomware

@@ -316,7 +316,7 @@ The [0.7.2 synthetic checks](docs/security-updates/2026-12-28-v0.7.2-benign-chec
 1sec scan project . --licenses          Show the licences of the packages
 1sec scan project . --usage             Say where your own source imports the packages with findings
 1sec check services              Check the settings of database and web servers
-1sec check directory SERVER      Check the settings of an Active Directory
+1sec check directory SERVER      Check the settings of an Active Directory; --ordinary adds unused accounts
 
 1sec archive                     Manage historical alert storage (status, ls, restore)
 1sec collect                     Manage local log collectors (auth, nginx, etc.)

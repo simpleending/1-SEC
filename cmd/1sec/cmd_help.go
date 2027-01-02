@@ -381,6 +381,7 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("  %-28s  %s\n", "--starttls", "directory: port 389 with StartTLS instead of port 636")
 		printHelp("  %-28s  %s\n", "--ca-file <file>", "directory: issuers to trust instead of the list of this computer")
 		printHelp("  %-28s  %s\n", "--base <domain>", "directory: read this one, such as DC=corp,DC=example")
+		printHelp("  %-28s  %s\n", "--ordinary", "directory: also name ordinary accounts that nobody uses or whose password never expires")
 		printHelp("  %-28s  %s\n", "--root <folder>", "services: read the files of this unpacked image or mounted disk")
 		printHelp("  %-28s  %s\n", "--json", "Same as --format json")
 		cryptoCheckHelp(printHelp, bold)

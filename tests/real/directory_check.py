@@ -40,12 +40,16 @@ WANTED = {  # what this test sets up
     "krbtgt_password_age": {"krbtgt"},
     "machine_account_quota": None,
     "directory_replication": {"copyman"},
+    "unused_accounts": {"asleep", "old-plain"},
+    "people_password_expires": {"websvc", "forever"},
 }
+ORDINARY = {"unused_accounts", "people_password_expires"}  # only with --ordinary
 
 
-def one_sec(*args, secret=None, **env):
+def one_sec(*args, secret=None, ordinary=True, **env):
     """Exit code, standard output and everything that was printed."""
     variables = dict(os.environ, NO_COLOR="1", HOME="/tmp", **env)
+    args = [*args, "--ordinary"] if ordinary else args
     if secret is not None:
         variables["ONESEC_LDAP_PASSWORD"] = secret
     done = subprocess.run([BIN, "check", "directory", *args], capture_output=True, text=True, env=variables, stdin=subprocess.DEVNULL, timeout=180)
@@ -90,7 +94,7 @@ def age(entry, name):
 
 def truth(search):
     """What the checks must find, worked out from what ldapsearch shows."""
-    people = search.find("(objectClass=user)", "sAMAccountName", "userAccountControl", "pwdLastSet", "lastLogonTimestamp", "whenCreated", "servicePrincipalName", "primaryGroupID", "objectClass")
+    people = search.find("(objectClass=user)", "sAMAccountName", "userAccountControl", "pwdLastSet", "lastLogonTimestamp", "whenCreated", "servicePrincipalName", "primaryGroupID", "objectClass", "msDS-UserPasswordExpiryTimeComputed")
     admins = set()
     for group in ADMIN_GROUPS:  # the server itself follows groups in groups
         admins |= {e["samaccountname"][0] for e in search.find(f"(&(objectClass=user)(memberOf:1.2.840.113556.1.4.1941:={group},{BASE}))", "sAMAccountName")}
@@ -103,6 +107,11 @@ def truth(search):
     def unused(e):
         last = age(e, "lastlogontimestamp")
         return created(e) > 30 if last is None else last > 90
+
+    def surely(e):  # the date can be 14 days late
+        last = age(e, "lastlogontimestamp")
+        return created(e) > 30 if last is None else last > 104
+    never = lambda e: int(e["msds-userpasswordexpirytimecomputed"][0]) == 2**63 - 1  # the server works this out itself
     return len(enabled), {
         "kerberos_preauthentication": {name(e) for e in enabled if flag(e, NO_PREAUTH)},
         "service_password_age": {name(e) for e in persons if "serviceprincipalname" in e and (age(e, "pwdlastset") or 0) > 365},
@@ -110,13 +119,15 @@ def truth(search):
         "admin_password_expires": {name(e) for e in persons if name(e) in admins and flag(e, NEVER)},
         "admin_password_age": {name(e) for e in persons if name(e) in admins and (age(e, "pwdlastset") or 0) > 365},
         "unused_administrators": {name(e) for e in persons if name(e) in admins and unused(e)},
+        "unused_accounts": {name(e) for e in persons if name(e) not in admins and surely(e)},
+        "people_password_expires": {name(e) for e in persons if name(e) not in admins and "serviceprincipalname" not in e and never(e)},
         "krbtgt_password_age": {name(e) for e in people if name(e) == "krbtgt" and age(e, "pwdlastset") > 180},
     }
 
 
 def risky(dc):
     """Accounts with the settings that the checks look for, and some that only look like it."""
-    keys = {name: dc.user(name) for name in ("reader", "boss", "nested", "roast", "roast-off", "websvc", "svc-new", "copyman", "gone")}
+    keys = {name: dc.user(name) for name in ("reader", "boss", "nested", "roast", "roast-off", "websvc", "svc-new", "copyman", "gone", "forever", "asleep", "nearly")}
     keys.update({name: dc.user(name, OLD) for name in ("svc-old", "old-plain", "backupman")})
     tool = lambda *args: dc.run("samba-tool", *args)
     tool("group", "addmembers", "Domain Admins", "boss")
@@ -126,8 +137,13 @@ def risky(dc):
     tool("user", "setexpiry", "nested", "--noexpiry")
     tool("user", "setexpiry", "websvc", "--noexpiry")  # no administrator
     tool("group", "addmembers", "Backup Operators", "backupman")
-    long_ago = int((time.time() - 120 * 86400 + 11644473600) * 1e7)
-    dc.modify(f"dn: CN=backupman,CN=Users,{BASE}\nchangetype: modify\nreplace: lastLogonTimestamp\nlastLogonTimestamp: {long_ago}\n")
+    tool("user", "setexpiry", "forever", "--noexpiry")
+    for name, days in (("backupman", 120), ("asleep", 120), ("nearly", 100)):
+        ticks = int((time.time() - days * 86400 + 11644473600) * 1e7)
+        dc.modify(f"dn: CN={name},CN=Users,{BASE}\nchangetype: modify\nreplace: lastLogonTimestamp\nlastLogonTimestamp: {ticks}\n")
+    # With faketime Samba still wrote today as the day of creation, so it is set afterwards.
+    born = time.strftime("%Y%m%d%H%M%S.0Z", time.gmtime(time.time() - 400 * 86400))
+    dc.modify(f"dn: CN=old-plain,CN=Users,{BASE}\nchangetype: modify\nreplace: whenCreated\nwhenCreated: {born}\n")
     dc.flags("roast", 512 | NO_PREAUTH)
     dc.flags("roast-off", 512 | NO_PREAUTH | DISABLED)
     tool("user", "disable", "gone")
@@ -205,13 +221,38 @@ def put_right(dc, authority, keys):
     for name in ("Administrator", "svc-old", "backupman", "krbtgt"):
         keys[name] = "Bb2-" + os.urandom(12).hex()
         tool("user", "setpassword", name, "--newpassword=" + keys[name])
-    tool("user", "setexpiry", "nested", "--days=90")
+    for name in ("nested", "websvc", "forever"):
+        tool("user", "setexpiry", name, "--days=90")
+    for name in ("asleep", "old-plain", "nearly"):
+        tool("user", "disable", name)
     for name in ("FILE9$", "websvc"):
         tool("delegation", "for-any-service", name, "off")
     dc.modify(f"dn: {BASE}\nchangetype: modify\nreplace: ms-DS-MachineAccountQuota\nms-DS-MachineAccountQuota: 0\n")
     tool("dsacl", "delete", "--objectdn=" + BASE, f"--sddl=(OA;;CR;{COPY};;{sid_of(dc, 'copyman')})")
     for name in ("Administrator", "backupman"):
         Searcher(authority, name + "@corp.example", keys[name]).raw("-b", "", "-s", "base", "defaultNamingContext")
+
+
+def domain_settings(dc, authority, reader, search):
+    """Two settings of the whole domain change what the checks of ordinary accounts can say."""
+    def told(*names):
+        got = results(one_sec(HOST, "--user", "CORP\\reader", "--ca-file", authority, "--json", secret=reader)[1])[0]
+        return [got[name] for name in names]
+    between = told("unused_accounts")[0]
+    check(f"{ROW} late date", "nearly" not in between[1] and "1 more accounts" in between[2] and "up to 14 days late" in between[2], between[2])
+    delay = f"dn: {BASE}\nchangetype: modify\nreplace: msDS-LogonTimeSyncInterval\n"
+    dc.modify(delay + "msDS-LogonTimeSyncInterval: 5\n")
+    shorter = told("unused_accounts")[0]
+    check(f"{ROW} a domain with a delay of 5 days", shorter[1] == WANTED["unused_accounts"] | {"nearly"}, str(shorter))
+    dc.modify(delay + "msDS-LogonTimeSyncInterval: 0\n")
+    off = told("unused_accounts")[0]
+    check(f"{ROW} a domain that writes no date", off[0] == "unknown", str(off))
+    dc.modify(delay)
+    dc.run("samba-tool", "domain", "passwordsettings", "set", "--max-pwd-age=0")
+    policy, people = told("people_password_expires")[0], truth(search)[1]["people_password_expires"]
+    check(f"{ROW} a policy without a maximum age", policy[0] == "fail" and policy[1] == WANTED["people_password_expires"] and "sets no maximum age" in policy[2] and {"reader", "copyman"} <= people,
+          f"the server says that the passwords of {len(people)} people never expire: {policy[2]}")
+    dc.run("samba-tool", "domain", "passwordsettings", "set", "--max-pwd-age=42")
 
 
 def anonymous(dc, authority, reader):
@@ -234,7 +275,7 @@ def anonymous(dc, authority, reader):
 def export(search, authority, reader, folder):
     """The command of the guide, and the check of what it writes."""
     path = os.path.join(folder, "export.ldf")
-    attributes = "objectClass sAMAccountName userAccountControl objectSid pwdLastSet lastLogonTimestamp whenCreated primaryGroupID memberOf servicePrincipalName groupType ms-DS-MachineAccountQuota nTSecurityDescriptor".split()
+    attributes = "objectClass sAMAccountName userAccountControl objectSid pwdLastSet lastLogonTimestamp whenCreated primaryGroupID memberOf servicePrincipalName groupType ms-DS-MachineAccountQuota msDS-LogonTimeSyncInterval maxPwdAge nTSecurityDescriptor".split()
     done = sh("ldapsearch", "-LLL", "-x", "-H", "ldaps://" + HOST, *search.sign_in, "-E", "pr=500/noprompt", "-E", "!1.2.840.113556.1.4.801=::MAMCAQQ=",
               "-b", BASE, "(|(objectClass=domainDNS)(objectClass=group)(objectClass=user))", *attributes, env=search.env)
     with open(path, "w") as f:
@@ -285,7 +326,10 @@ def main():
         check(f"{ROW} {kind}", code == 1 and mark in out and "svc-old" in out, f"{len(out)} characters")
         if kind == "table":
             print(out, flush=True)
+    code, out, _ = one_sec(HOST, "--user", "CORP\\reader", "--ca-file", authority, "--json", secret=keys["reader"], ordinary=False)
+    check(f"{ROW} without --ordinary", set(results(out)[0]) == set(WANTED) - ORDINARY, "the two checks of ordinary accounts are left out")
     export(search, authority, keys["reader"], dc.folder)
+    domain_settings(dc, authority, keys["reader"], search)
 
     put_right(dc, authority, keys)
     code, out, _ = one_sec(HOST, "--user", "CORP\\reader", "--ca-file", authority, "--json", secret=keys["reader"])

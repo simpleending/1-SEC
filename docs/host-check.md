@@ -147,11 +147,31 @@ Results are **pass**, **fail** or **unknown**, as above. What was not read is un
 - **The password** comes from the variable `ONESEC_LDAP_PASSWORD`, or the command asks for it. It is never an option, because other users of a computer can see the options of a program.
 - **The account** can be an ordinary one. It can read all of this in a domain with the usual rights. Do not use an administrator.
 - Administrators are members of Administrators, Domain, Enterprise and Schema Admins, and of Account, Server, Print and Backup Operators, also through other groups. Rights that somebody gave to other groups or on single objects are not followed.
-- Windows writes the last sign-in with a delay of up to 14 days.
+- Windows writes the last sign-in with a delay of up to 14 days. `unused_administrators` does not allow for it, so look at the date before you disable an administrator.
 - One domain is read, not the whole forest. Keys of read-only domain controllers, trusts, certificates services and group policies are not looked at.
 - A denied right is not taken into account in `directory_replication`. A server that syncs the directory with a cloud often needs this right, so the check names it. Protect that server like a domain controller.
 - Another LDAP directory than Active Directory or Samba gets only the first check. The rest is unknown.
 - At most 500,000 accounts and 100,000 groups are read. Beyond that, a check can fail but not pass.
+
+### Look at ordinary accounts too
+
+```bash
+1sec check directory dc1.corp.example --user 'CORP\reader' --ordinary
+```
+
+`--ordinary` adds two checks of enabled accounts that are no administrators. They are off by default, because most domains have many such accounts.
+
+| Check | Fails when |
+|---|---|
+| `unused_accounts` | Nobody used the account for 90 days, or never in 30 days since it exists. Service accounts count too, computers do not |
+| `people_password_expires` | A password has the mark "Password never expires", or the password policy of the domain sets no maximum age. Accounts with a service name are left out, because `service_password_age` looks at them |
+
+- **The last sign-in can be up to 14 days late.** An account is named only when its date is more than 104 days old. Accounts with a date between 90 and 104 days are counted, not named, and the check is then `unknown` if it found nothing else. If your domain sets another delay (`msDS-LogonTimeSyncInterval`), that one is used. With a delay of 0 the date is not written at all, and the check is `unknown`.
+- Disable an unused account first and delete it some weeks later. Some accounts are needed once a year.
+- A password that never expires is no fault by itself when everybody has a second factor and you look for leaked passwords.
+- Password policies for single groups (fine-grained policies) are not read, because an ordinary account may not see them.
+
+Tested against a real Samba domain controller, not against a large Windows domain.
 
 ### From an export
 
@@ -161,12 +181,14 @@ With `--ldif`, no server is asked. The file can come from `ldifde` on Windows or
 ldapsearch -LLL -H ldaps://dc1.corp.example -D reader@corp.example -W -E pr=500/noprompt -E '!1.2.840.113556.1.4.801=::MAMCAQQ=' \
   -b DC=corp,DC=example '(|(objectClass=domainDNS)(objectClass=group)(objectClass=user))' \
   objectClass sAMAccountName userAccountControl objectSid pwdLastSet lastLogonTimestamp whenCreated primaryGroupID memberOf \
-  servicePrincipalName groupType ms-DS-MachineAccountQuota nTSecurityDescriptor > export.ldf
+  servicePrincipalName groupType ms-DS-MachineAccountQuota msDS-LogonTimeSyncInterval maxPwdAge nTSecurityDescriptor > export.ldf
 ```
 
 ```bat
-ldifde -s dc1.corp.example -d DC=corp,DC=example -r "(|(objectClass=domainDNS)(objectClass=group)(objectClass=user))" -l "objectClass,sAMAccountName,userAccountControl,objectSid,pwdLastSet,lastLogonTimestamp,whenCreated,primaryGroupID,memberOf,servicePrincipalName,groupType,ms-DS-MachineAccountQuota,nTSecurityDescriptor" -f export.ldf
+ldifde -s dc1.corp.example -d DC=corp,DC=example -r "(|(objectClass=domainDNS)(objectClass=group)(objectClass=user))" -l "objectClass,sAMAccountName,userAccountControl,objectSid,pwdLastSet,lastLogonTimestamp,whenCreated,primaryGroupID,memberOf,servicePrincipalName,groupType,ms-DS-MachineAccountQuota,msDS-LogonTimeSyncInterval,maxPwdAge,nTSecurityDescriptor" -f export.ldf
 ```
+
+An export without `maxPwdAge` or `msDS-LogonTimeSyncInterval` still works: `people_password_expires` cannot pass then, and the delay counts as 14 days.
 
 In the first command, the option with the long number asks for the access list without the part that only administrators may read. `ldifde` has no such option: if the file holds no access list, `directory_replication` is unknown. `anonymous_read` stays unknown with a file. Files up to 1 GB are read, and a file or address that the export points to is not opened. The export lists your accounts, so keep it safe and delete it afterwards.
 
