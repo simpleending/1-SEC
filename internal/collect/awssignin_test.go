@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -227,15 +226,21 @@ func TestAWSPostureAfterExpiredKeys(t *testing.T) {
 	}))
 	defer server.Close()
 	t.Setenv("AWS_CONTAINER_CREDENTIALS_FULL_URI", server.URL)
-	c, _ := awsFixture(t, "us-east-1", map[string]awsOverride{"sts:GetCallerIdentity": func(w http.ResponseWriter, r *http.Request, _ url.Values) {
-		if !strings.Contains(r.Header.Get("Authorization"), "k2/") {
+	aws := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.Header.Get("Authorization"), "=k2/") {
 			w.WriteHeader(http.StatusForbidden)
 			fmt.Fprint(w, `<ErrorResponse><Error><Code>ExpiredToken</Code></Error></ErrorResponse>`)
 			return
 		}
+		if body, _ := io.ReadAll(r.Body); !strings.Contains(string(body), "GetCallerIdentity") {
+			w.WriteHeader(http.StatusForbidden) // the rest does not matter here
+			return
+		}
 		fmt.Fprint(w, `<GetCallerIdentityResponse><GetCallerIdentityResult><Account>123456789012</Account></GetCallerIdentityResult></GetCallerIdentityResponse>`)
-	}})
-	c.signIn = newAWSSignIn("")
+	}))
+	defer aws.Close()
+	c := NewAWSPostureCollector("us-east-1", "")
+	c.endpoint, c.signIn, c.regions = aws.URL, newAWSSignIn(""), []string{"us-east-1"}
 	pollAWS(c)
 	if state := c.pollState(time.Now()); state != "fetch_failed" || asked != 1 {
 		t.Fatalf("%s after %d calls", state, asked)

@@ -76,7 +76,7 @@ func renderSourceLedger(w io.Writer, raw json.RawMessage) {
 		case "nginx", "auth", "pfsense", "json", "falco", "tetragon", "sysmon", "wazuh", "osquery", "mail", "firewall", "suricata", "zeek", "netflow", "vpc_flow":
 			fileReader = true
 			kind = r.Kind
-		case "github", "okta", "keycloak", "entra", "aws_posture", "aws_s3", "imap", "windows_events":
+		case "github", "okta", "keycloak", "entra", "aws_posture", "aws_s3", "cluster_posture", "imap", "windows_events":
 			kind = r.Kind
 		}
 		label := "unknown"

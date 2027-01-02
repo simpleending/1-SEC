@@ -121,7 +121,7 @@ def compare(row, what, report, scope, truth, least, only=None):
         want = set().union(*(names(x) for x in licences))
         if names(told) == want:
             same += 1
-        elif told and not re.search(r"(?i)licen[cs]e|see |,|;|^bsd$|^apache$", told):
+        elif told and not re.search(r"(?i)licen[cs]e|see |,|;|^bsd$|^apache$|(?-i: or | and )", told):
             different.append(("part" if names(told) & want else "other", *key, told, mine[key].get("license_from"), licences))
         else:
             unknown.append((*key, told, licences))

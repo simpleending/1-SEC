@@ -385,7 +385,7 @@ func profileKeys() (creds awsCredentials, found bool, err error) {
 		}
 		file = filepath.Join(home, ".aws", "credentials")
 	}
-	if _, err := os.Stat(file); err != nil && asked == "" {
+	if _, err := os.Stat(file); asked == "" && (err != nil || file == os.DevNull) {
 		return creds, false, nil
 	}
 	data, err := readKeyFile(file)

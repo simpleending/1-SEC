@@ -45,6 +45,9 @@ jobs:
       - name: Files and running cluster agree
         if: ${{ !cancelled() }}
         run: python3 tests/real/files.py cluster
+      - name: The engine repeats the cluster check
+        if: ${{ !cancelled() }}
+        run: python3 tests/real/files.py repeat
       - name: Own Helm chart
         if: ${{ !cancelled() }}
         run: |

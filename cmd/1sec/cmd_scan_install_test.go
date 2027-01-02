@@ -33,9 +33,9 @@ case " $* " in
 	[ -n "$npm_config_prefer_offline" ] && exit 9
 	case " $* " in *" --ignore-scripts "*) ;; *) exit 8 ;; esac
 	case " $* " in *" none "*) echo "npm error 404 none" >&2; exit 1 ;; *" nolock "*) exit 0 ;; esac
-	version=2.0.0; name=one
-	case " $* " in *" evil "*) name=evil; version=1.0.0 ;; *" weak "*) version=1.0.0 ;; *" odd "*) version=1.x ;; *" git "*) version='git+ssh://git@example.test/git.git#1' ;; esac
-	printf '{"lockfileVersion":3,"packages":{"":{},"node_modules/%s":{"version":"%s"}}}' "$name" "$version" > package-lock.json
+	version=2.0.0; name=one; from=
+	case " $* " in *" evil "*) name=evil; version=1.0.0 ;; *" weak "*) version=1.0.0 ;; *" odd "*) version=1.x ;; *" git "*) from=',"resolved":"git+ssh://git@example.test/git.git#1"' ;; esac
+	printf '{"lockfileVersion":3,"packages":{"":{},"node_modules/%s":{"version":"%s"%s}}}' "$name" "$version" "$from" > package-lock.json
 	touch in-the-copy ;;
 *) echo "$npm_config_prefer_offline $*" > "$LOG"; [ "$2" = fails ] && exit 7; exit 0 ;;
 esac

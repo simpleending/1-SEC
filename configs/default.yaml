@@ -193,12 +193,14 @@ collectors:
   #     log_path: "/var/log/haproxy.log"
   #   - type: iis             # W3C format, a new file each day
   #     log_path: 'C:\inetpub\logs\LogFiles\W3SVC1\u_ex*.log'
-  #   - type: aws_posture     # reads AWS settings, needs AWS keys in the environment
+  #   - type: aws_posture     # reads AWS settings, needs a way to sign in to AWS, such as a role
   #     log_path: "us-east-1,eu-west-1"
   #     unused_rights: true   # also find broad rights that nobody uses; needs two more AWS rights
-  #   - type: aws_s3          # CloudTrail and GuardDuty files in a bucket, needs the same keys
+  #   - type: aws_s3          # CloudTrail and GuardDuty files in a bucket, signs in the same way
   #     log_path: "s3://my-trail-bucket/AWSLogs/"
   #     region: "eu-west-1"
+  #   - type: cluster_posture # checks the settings of a Kubernetes cluster every 6 hours; reads only
+  #     log_path: "/etc/1sec/read.conf"   # a kubeconfig, or pod
   #   - type: mail            # a Maildir or a folder with .eml files; reads only
   #     log_path: "/var/vmail/archive/Maildir"
   #   - type: imap            # a mailbox on a mail server, needs IMAP_PASSWORD; reads only

@@ -23,6 +23,8 @@ jobs:
         os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    env:
+      CHANGED: ./configs ./internal/api ./internal/clustercheck ./internal/collect ./internal/core ./internal/exposure ./internal/filecheck ./internal/modules/cloudposture ./internal/modules/supplychain ./cmd/1sec
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -34,15 +36,15 @@ jobs:
         shell: bash
         run: |
           go mod verify
-          go build ./... && go vet ./internal/exposure ./internal/collect ./internal/modules/supplychain ./cmd/1sec
+          go build ./... && go vet $CHANGED
       - name: staticcheck
         if: matrix.os == 'ubuntu-24.04'
         run: |
           go install honnef.co/go/tools/cmd/staticcheck@v0.7.0
-          "$(go env GOPATH)/bin/staticcheck" -checks='all,-U1000,-ST1000,-ST1005,-S1007,-S1009,-S1039,-SA1019,-SA5011' ./internal/exposure ./internal/collect ./internal/modules/supplychain ./cmd/1sec
+          "$(go env GOPATH)/bin/staticcheck" -checks='all,-U1000,-ST1000,-ST1005,-S1007,-S1009,-S1039,-SA1019,-SA5011' $CHANGED
       - name: Unit tests
         shell: bash
-        run: go test ./internal/exposure ./internal/collect ./internal/modules/supplychain ./cmd/1sec
+        run: go test $CHANGED
 
   build:
     runs-on: ubuntu-24.04
@@ -78,6 +80,24 @@ jobs:
           "$RUNNER_TEMP/moto/bin/pip" install -q --no-deps --require-hashes -r tests/real/moto-requirements.txt
           echo "127.0.0.1 123456789012.localhost" | sudo tee -a /etc/hosts
           ONESEC_COLLECT_TEST="$PWD/collect.test" "$RUNNER_TEMP/moto/bin/python" tests/real/aws_posture.py
+
+  # As real-files.yml, for the time of the work.
+  cluster:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: program
+          path: bin
+      - run: |
+          chmod +x bin/1sec && docker pull -q alpine:3.24
+          kind create cluster --wait 120s && kind load docker-image alpine:3.24
+          ONESEC_BIN="$PWD/bin/1sec" python3 tests/real/files.py repeat
 
   trial:
     needs: build

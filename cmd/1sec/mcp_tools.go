@@ -365,7 +365,7 @@ func (e *engineReader) mcpSources(ctx context.Context, arguments json.RawMessage
 	if err != nil {
 		return nil, err
 	}
-	return pick(status, "file_source_coverage", "file_readers", "remote_sources", "windows_logs", "source_watch", "aws_posture"), nil
+	return pick(status, "file_source_coverage", "file_readers", "remote_sources", "windows_logs", "source_watch", "aws_posture", "cluster_posture"), nil
 }
 
 func pick(from map[string]any, names ...string) map[string]any {

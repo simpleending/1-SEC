@@ -187,6 +187,36 @@ kubectl --kubeconfig read.conf config set-context --current --user onesec-check
 
 The copy still has your other keys, so delete it afterwards.
 
+### Let the engine repeat it
+
+The running engine can do this check every 6 hours and at each start. It is off until you add the source:
+
+```yaml
+collectors:
+  enabled: true
+  state_dir: "/var/lib/1sec/collectors"    # keeps the known findings over a restart
+  sources:
+    - {type: cluster_posture, log_path: /etc/1sec/read.conf}
+```
+
+`log_path` is a kubeconfig with the account above, or `pod` when the engine runs in the cluster. For a long time use a token file that Kubernetes renews, or a client certificate: a token from `create token` ends. In a pod, give its service account the role above and mount its key (`automountServiceAccountToken: true`, in the Helm chart `serviceAccount.automountToken`).
+
+- **The first look** gives one alert with the sum and the worst findings.
+- **After that** each object with a new finding of high or medium severity gives one alert, with the reason and the fix. All findings of one object share it. Low ones are only in the status.
+- **No alert** comes when a finding goes away, and none when the same one is back within 7 days. Pods and jobs whose names only differ in the made-up part at the end count as one. With more than 20 objects in one look, the last alert covers the rest.
+- **What is unknown stays open.** When the cluster does not answer, or the account may not read something, no finding counts as gone, and the state of the source is not `current`.
+- **The parts of the cluster itself** raise no alert, also not when they change. The status only counts them. To see them, run `1sec check --cluster`.
+
+Accept a finding for one object until a day. Write the names as `1sec check --cluster` shows them, without the container:
+
+```yaml
+collectors:
+  accepted_findings:
+    - {finding: k8s-privileged, resource: DaemonSet net/agent, reason: "the network plug-in needs it", until: 2027-06-30}
+```
+
+`GET /api/v1/status` shows the result under `cluster_posture`. Without `state_dir` a restart begins with the first look again. The state file holds names of objects, and no keys.
+
 ## Check a GitHub repository
 
 ```sh

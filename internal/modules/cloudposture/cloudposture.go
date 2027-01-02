@@ -118,6 +118,10 @@ func (m *Manager) HandleEvent(event *core.SecurityEvent) error {
 		}
 	case "config_scan", "posture_check":
 		if isResourceFinding(event) {
+			if getStringDetail(event, "provider") == "kubernetes" {
+				m.handleClusterFinding(event)
+				break
+			}
 			m.handleResourceFinding(event)
 			break
 		}
