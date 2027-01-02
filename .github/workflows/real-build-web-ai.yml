@@ -176,6 +176,56 @@ jobs:
           PYTHONUTF8: "1"
         run: ONESEC_BIN="$PWD/1sec.exe" python tests/real/web_logs.py windows
 
+  web-app:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [api, uploads]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go build -o 1sec ./cmd/1sec
+      - name: FastAPI, each package pinned by its SHA-256
+        if: matrix.part == 'api'
+        run: |
+          python3.12 -m venv "$RUNNER_TEMP/app"
+          "$RUNNER_TEMP/app/bin/pip" install --quiet --no-deps --only-binary :all: --require-hashes -r tests/real/demo-api-requirements.txt
+      - name: PHP and programs that make ordinary files
+        if: matrix.part == 'uploads'
+        run: |
+          python3.12 -m venv "$RUNNER_TEMP/app"
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends php-cli imagemagick librsvg2-bin pandoc zip
+      - name: A small application behind a real web server that asks the door
+        run: sudo env "PATH=$PATH" "HOME=$HOME" ONESEC_BIN="$PWD/1sec" "$RUNNER_TEMP/app/bin/python" -B tests/real/web_app.py ${{ matrix.part }}
+
+  datasets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go build -o 1sec ./cmd/1sec
+      - name: Two public sets, and a small classifier
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends python3-sklearn
+          bash tests/real/get.sh https://raw.githubusercontent.com/justmarkham/pycon-2016-tutorial/5339710562cc46c4a32a369d63f1e8751a18a54e/data/sms.tsv \
+            7d039a24a6083ed9ef0f806ebad56bbb976e3aeb8de05669173bfdc4996c239d "$RUNNER_TEMP/sms.tsv"
+          bash tests/real/get.sh https://raw.githubusercontent.com/scikit-multiflow/streaming-datasets/f1eb9f068c3450233721c3beac6fb0e880e9e7d7/elec.csv \
+            cdf901433885f29eca6911f70c0eeafb50d90596c879c30c5b99f5a2e8e734ff "$RUNNER_TEMP/elec.csv"
+          SMS="$RUNNER_TEMP/sms.tsv" ELEC="$RUNNER_TEMP/elec.csv" ONESEC_BIN="$PWD/1sec" /usr/bin/python3 tests/real/datasets.py
+
   file-orders:
     runs-on: ubuntu-24.04
     timeout-minutes: 40

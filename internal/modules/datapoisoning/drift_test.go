@@ -1,8 +1,10 @@
 package datapoisoning
 
 import (
+	"encoding/json"
 	"fmt"
 	"math/rand/v2"
+	"os"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -151,5 +153,53 @@ func TestNamesAreForgottenAtTheLimit(t *testing.T) {
 	}
 	if got, want := g.trackedNames(), (TrackedNames{maxNames, maxNames, maxModels, 15}); got != want {
 		t.Errorf("%+v", got)
+	}
+}
+
+// TestDriftOnRealAnswers replays the answers of a real classifier, made by
+// tests/real/datasets.py. An hour of the check needs no hour here.
+func TestDriftOnRealAnswers(t *testing.T) {
+	path := os.Getenv("DRIFT_ANSWERS")
+	if path == "" {
+		t.Skip("DRIFT_ANSWERS names no file")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var runs []struct {
+		Kind    string
+		Periods [][][2]float64 // confidence and class; the first period is the day of learning
+	}
+	if err := json.Unmarshal(data, &runs); err != nil {
+		t.Fatal(err)
+	}
+	told, all := map[string]int{}, map[string]int{}
+	synctest.Test(t, func(t *testing.T) {
+		for _, run := range runs {
+			dm, alerts := NewModelDriftMonitor(), 0
+			for i, answers := range run.Periods {
+				length := time.Hour
+				if i == 0 {
+					length = learnFor
+				}
+				for _, a := range answers {
+					time.Sleep(length / time.Duration(len(answers)-1))
+					if dm.Watch("m", a[0], fmt.Sprint(a[1])) != "" {
+						alerts++
+					}
+				}
+			}
+			all[run.Kind]++
+			if alerts > 0 {
+				told[run.Kind]++
+			}
+			if alerts > 1 {
+				t.Errorf("%s: %d alerts for one change", run.Kind, alerts)
+			}
+		}
+	})
+	for kind, n := range all {
+		fmt.Printf("DRIFT %s %d %d\n", kind, told[kind], n)
 	}
 }
