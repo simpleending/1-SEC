@@ -151,7 +151,12 @@ func loadDeclaredInventory(settings map[string]interface{}) (*declaredInventory,
 	}
 	if path == "" {
 		if advisoryPath != "" {
-			return nil, errors.New("csaf_advisories needs device_inventory, which names the products to look up")
+			if settings["device_list"] != true {
+				return nil, errors.New("csaf_advisories needs device_inventory or device_list: true, which name the products to look up")
+			}
+			if _, err := advisoryFiles(advisoryPath); err != nil {
+				return nil, fmt.Errorf("csaf_advisories: %w", err)
+			}
 		}
 		return nil, nil
 	}

@@ -179,6 +179,15 @@ If nothing has the exact name, `SimilarNames` shows up to three products of the 
 
 The inventory is read at start. 1-SEC looks at the advisory files again every three hours and reports devices that became affected. Up to 5,000 files and 256 MB are read, without folders inside the folder. A file that cannot be used is skipped and reported. An exact copy of an advisory counts once. If the folder holds two revisions of one advisory, both count and the problem is reported: a device that either one lists as affected stays affected until you remove the old file.
 
+If you have no inventory file, use the list of seen devices instead. 1-SEC then compares each device that says its maker, model and version with the advisories:
+
+```yaml
+      device_list: true
+      csaf_advisories: /etc/1sec/advisories
+```
+
+The MEDIUM alert "Seen Devices Listed as Affected" names up to ten devices and comes once for each device and advisory. `1sec devices` shows the result, and `1sec devices show <device>` each advisory and similar names. Few devices say all three things: in network logs mostly those with CIP (EtherNet/IP). They often write the maker or model in another way than the advisory, and then the result is `unknown`, not "safe". To correct the names, export the list and use it as `device_inventory`. For a device in the inventory, only the inventory counts. A device can also say something wrong about itself.
+
 To compare firmware hashes that your devices report, add lists of approved and unwanted files. Quote every value:
 
 ```yaml

@@ -144,6 +144,14 @@ func writeDevices(w io.Writer, view iot.DeviceView, one bool) {
 		if d.NewContacts > 0 {
 			notes = append(notes, fmt.Sprintf("%d new contact(s)", d.NewContacts))
 		}
+		if d.Advice != nil && len(d.Advice.Advisories) > 0 {
+			ids := d.Advice.Advisories
+			text := "affected: " + strings.Join(ids[:min(len(ids), 3)], " ")
+			if len(ids) > 3 {
+				text += fmt.Sprintf(" and %d more", len(ids)-3)
+			}
+			notes = append(notes, oneLine(text))
+		}
 		address := ""
 		if len(d.IPs) > 0 {
 			address = d.IPs[0]
@@ -163,6 +171,9 @@ func writeDevices(w io.Writer, view iot.DeviceView, one bool) {
 		if len(view.NotHeard) > 0 {
 			fmt.Fprintf(w, "In important_devices, but in no log: %s\n", oneLine(strings.Join(view.NotHeard, ", ")))
 		}
+		if view.Advised {
+			writeAdviceCounts(w, view)
+		}
 		return
 	}
 	d := view.Devices[0]
@@ -172,6 +183,7 @@ func writeDevices(w io.Writer, view iot.DeviceView, one bool) {
 	if d.Firmware != "" {
 		fmt.Fprintf(w, "Firmware: %s\n", oneLine(d.Firmware))
 	}
+	writeAdvice(w, d.Advice)
 	if len(d.Talks) == 0 {
 		if view.LearnDays == 0 {
 			fmt.Fprintln(w, "\nContacts of controllers are not learned. Set learn_contacts_days to turn it on.")
@@ -199,6 +211,37 @@ func writeDevices(w io.Writer, view iot.DeviceView, one bool) {
 		talks.AddRow(t.Partner, port, t.Protocol, strings.Join(t.Codes, ", "), changes, day(t.First), day(t.Last), state)
 	}
 	talks.Render()
+}
+
+// writeAdviceCounts says how many devices the advisories can judge at all.
+func writeAdviceCounts(w io.Writer, view iot.DeviceView) {
+	states, silent := map[string]int{}, 0
+	for _, d := range view.Devices {
+		if d.Advice == nil {
+			silent++
+		} else {
+			states[d.Advice.State]++
+		}
+	}
+	unknown, affected := states["unknown"], states["affected"]
+	other := len(view.Devices) - silent - unknown - affected
+	fmt.Fprintf(w, "Advisories: %d affected, %d not affected or not listed, %d unknown. %d devices do not say maker, model and version, are in your inventory, or wait for the next reading.\n", affected, other, unknown, silent)
+	if view.AdviceProblem != "" {
+		fmt.Fprintf(w, "Advisories: %s\n", oneLine(view.AdviceProblem))
+	}
+}
+
+func writeAdvice(w io.Writer, advice *iot.DeviceAdvice) {
+	if advice == nil {
+		return
+	}
+	fmt.Fprintf(w, "Advisories: %s\n", strings.ReplaceAll(advice.State, "_", " "))
+	for _, l := range advice.Links {
+		fmt.Fprintf(w, "  %s  %s  %s\n", oneLine(l.Advisory), oneLine(l.Vulnerability), strings.ReplaceAll(l.Status, "_", " "))
+	}
+	if len(advice.Similar) > 0 {
+		fmt.Fprintf(w, "  Similar names in the advisories: %s. Check them yourself.\n", oneLine(strings.Join(advice.Similar, "; ")))
+	}
 }
 
 const mostExported = 10_000 // what device_inventory accepts

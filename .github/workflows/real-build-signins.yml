@@ -122,3 +122,26 @@ jobs:
           docker pull -q "$ZEEK_IMAGE"
       - name: Certificates and traffic seen by real Suricata and Zeek
         run: sudo env "PATH=$PATH" GITHUB_ACTIONS=true ZEEK_IMAGE="$ZEEK_IMAGE" ONESEC_BIN="$PWD/1sec" python3 tests/real/network_logs.py
+
+  advisories: # only while this is built; real-inputs.yml keeps it
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go build -o 1sec ./cmd/1sec
+      - name: CISA's CSAF repository at a pinned commit
+        run: |
+          git clone -q https://github.com/cisagov/CSAF "$RUNNER_TEMP/csaf"
+          git -C "$RUNNER_TEMP/csaf" checkout -q 846570cce2026823c765e897a535934ee967beca
+      - name: CISA's Zeek parser for CIP with its sample log
+        run: |
+          git init -q "$RUNNER_TEMP/icsnpp/enip"
+          git -C "$RUNNER_TEMP/icsnpp/enip" fetch -q --depth 1 https://github.com/cisagov/icsnpp-enip 4d39b084c5c7ff7610e67566ed440cc30d7e00d7
+          git -C "$RUNNER_TEMP/icsnpp/enip" checkout -q FETCH_HEAD
+      - name: Device list against vendor advisories
+        run: CSAF_REPO="$RUNNER_TEMP/csaf" ICSNPP="$RUNNER_TEMP/icsnpp" ONESEC_BIN="$PWD/1sec" python3 tests/real/m03_csaf.py

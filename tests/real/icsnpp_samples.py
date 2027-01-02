@@ -70,10 +70,10 @@ def rows(path, fallback=None):
                 yield {name: value(cell, kind) for (name, kind), cell in zip(names, cells) if cell != "-"}
 
 
-def convert(repositories, out):
+def convert(repositories, out, logs=None):
     """Write <log>.log for each log and return the number of lines in each."""
     counts = {}
-    for log, (repo, script, record) in LOGS.items():
+    for log, (repo, script, record) in (LOGS if logs is None else {name: LOGS[name] for name in logs}).items():
         folder = os.path.join(repositories, repo)
         fallback = columns(os.path.join(folder, script), record) if script else None
         lines = [row for path in sorted(glob.glob(f"{folder}/testing/baseline/*/{log}.log")) for row in rows(path, fallback or old_modbus(log))]

@@ -156,8 +156,13 @@ jobs:
         run: |
           git clone -q https://github.com/cisagov/CSAF "$RUNNER_TEMP/csaf"
           git -C "$RUNNER_TEMP/csaf" checkout -q 846570cce2026823c765e897a535934ee967beca
+      - name: CISA's Zeek parser for CIP with its sample log
+        run: |
+          git init -q "$RUNNER_TEMP/icsnpp/enip"
+          git -C "$RUNNER_TEMP/icsnpp/enip" fetch -q --depth 1 https://github.com/cisagov/icsnpp-enip 4d39b084c5c7ff7610e67566ed440cc30d7e00d7
+          git -C "$RUNNER_TEMP/icsnpp/enip" checkout -q FETCH_HEAD
       - name: Device list against vendor advisories
-        run: CSAF_REPO="$RUNNER_TEMP/csaf" ONESEC_BIN="$PWD/1sec" python3 tests/real/m03_csaf.py
+        run: CSAF_REPO="$RUNNER_TEMP/csaf" ICSNPP="$RUNNER_TEMP/icsnpp" ONESEC_BIN="$PWD/1sec" python3 tests/real/m03_csaf.py
 
   content-credentials:
     runs-on: ubuntu-24.04

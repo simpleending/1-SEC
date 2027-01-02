@@ -3,7 +3,12 @@
 Versions and expected states were read from these advisories (cisagov/CSAF at
 the pinned commit). The whole 2026 OT folder is loaded, as an operator would.
 
-Needs: CSAF_REPO (a full clone), ONESEC_BIN.
+The same folder is then compared with the devices that 1-SEC sees: the products
+above, as a survey tool would report them, and the identities in the CIP sample
+log that CISA publishes with its Zeek parser.
+
+Needs: CSAF_REPO (a full clone), ICSNPP (a folder with a clone of icsnpp-enip
+in enip), ONESEC_BIN.
 """
 import datetime
 import glob
@@ -12,6 +17,7 @@ import os
 import shutil
 import tempfile
 
+import icsnpp_samples
 from lib import Engine, check, run_row, sh, wait
 
 ROW = "M03"
@@ -134,8 +140,71 @@ def revisions():
               f"both revisions count, so what either one lists stays affected: {got}")
 
 
+def published_names(folder):
+    """Every maker and product in the advisories, read without 1-SEC."""
+    names = set()
+
+    def walk(branches, vendor, product):
+        for b in branches or []:
+            v = b.get("name") if b.get("category") == "vendor" else vendor
+            p = b.get("name") if b.get("category") == "product_name" else product
+            names.add((v, p))
+            walk(b.get("branches"), v, p)
+    for path in glob.glob(os.path.join(folder, "*.json")):
+        with open(path, encoding="utf-8") as f:
+            walk((json.load(f).get("product_tree") or {}).get("branches"), None, None)
+    return names
+
+
+def seen_devices():
+    folder = os.path.join(REPO, YEAR)
+    made, logs = os.path.join(WORK, "converted"), os.path.join(WORK, "zeek")
+    os.makedirs(made)
+    os.makedirs(logs)
+    lines = icsnpp_samples.convert(os.environ["ICSNPP"], made, ["cip_identity"])["cip_identity"]
+    live = os.path.join(logs, "cip_identity.log")
+    open(live, "w").close()
+    engine = Engine({"iot_shield": {"device_list": True, "csaf_advisories": folder}}, folder=tempfile.mkdtemp(dir=WORK), name="seen",
+                    extra={"collectors": {"enabled": True, "sources": [{"type": "zeek", "log_path": logs}]}})
+
+    def listed():
+        return {ip: d for d in engine.get("/api/v1/devices?limit=20000")["devices"] for ip in d.get("ips") or []}
+
+    with engine:
+        for n, (name, vendor, product, firmware, _, _) in enumerate(DEVICES, 10):
+            engine.send({"type": "device_activity", "source": "site-survey", "source_ip": f"10.20.0.{n}", "summary": "survey",
+                         "details": {"device_id": name, "vendor": vendor, "model": product, "firmware_version": firmware}})
+        with open(os.path.join(made, "cip_identity.log")) as source, open(live, "a") as out:
+            out.write(source.read())
+        wait(lambda: sum(1 for d in listed().values() if d.get("advice")) > len(DEVICES), 240, 5)
+        seen = listed()
+        for n, (name, vendor, product, firmware, want, advisory) in enumerate(DEVICES, 10):
+            advice = seen.get(f"10.20.0.{n}", {}).get("advice") or {}
+            check(ROW, advice.get("state") == want and (want != "affected" or advisory in advice.get("advisories", [])),
+                  f"seen device, {product} {firmware}: {advice.get('state')}, expected {want}; {advice.get('advisories')}")
+        names = published_names(folder)
+        told = [d for d in seen.values() if "enip" in (d.get("protocols") or []) and d.get("vendor") and d.get("model")]
+        fit = [d for d in told if (d["vendor"], d["model"]) in names]
+        for d in told:
+            print("CIP says:", d["vendor"], "|", d["model"], "|", d.get("firmware_version"), "->", (d.get("advice") or {}).get("state"), flush=True)
+        wrong = [d["model"] for d in told if d not in fit and d.get("advice") and d["advice"]["state"] != "unknown"]
+        check(ROW, lines and told and not wrong, f"{lines} identities in CISA's sample, {len(told)} devices that name maker and model, {len(fit)} with exactly a name of the advisories; judged without such a name: {wrong}")
+        alerts = engine.alerts("iot_shield", "device_advisory_match")
+        affected = sum(1 for d in seen.values() if (d.get("advice") or {}).get("state") == "affected")
+        check(ROW, len(alerts) == 1 and alerts[0]["severity"] == "MEDIUM" and alerts[0]["description"].startswith(f"{affected} of the devices"),
+              f"one alert for all {affected}: {[a['description'][:200] for a in alerts]}")
+        shown = sh(os.environ["ONESEC_BIN"], "devices", "show", "tmac-old", "--config", engine.path, env=engine.env(), cwd=engine.folder, check_exit=False)
+        check(ROW, shown.returncode == 0 and "ICSA-26-195-03" in shown.stdout, f"1sec devices show: {shown.stdout[-400:]}")
+        engine.stop()
+        engine.start()
+        wait(lambda: (listed().get("10.20.0.10", {}).get("advice") or {}).get("state"), 120, 5)
+        check(ROW, (listed()["10.20.0.10"].get("advice") or {}).get("state") == "affected" and len(engine.alerts("iot_shield", "device_advisory_match")) <= 1,
+              "after a restart the result is there and nothing is told twice")
+
+
 def main():
     whole_folder()
+    seen_devices()
     revisions()
 
 

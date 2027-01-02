@@ -62,6 +62,8 @@ type SeenDevice struct {
 	// Judged are the addresses whose contacts are in Talks. They stay with the
 	// address when another device takes it.
 	Judged []string `json:"judged,omitempty"`
+	// Advised are the advisories that an alert named for this device.
+	Advised []string `json:"advised,omitempty"`
 
 	lost      map[string]time.Time // addresses that another device took over
 	heard     map[string]time.Time // logs in which an important device spoke since the last look
@@ -750,6 +752,8 @@ type DeviceRow struct {
 	Important   bool   `json:"important,omitempty"`
 	// SilentSince is set when an important device is quiet for longer than usual.
 	SilentSince time.Time `json:"silent_since,omitzero"`
+	// Advice is set when advisories were compared with what the device says.
+	Advice *DeviceAdvice `json:"advice,omitempty"`
 }
 
 // DeviceView answers the API.
@@ -762,6 +766,9 @@ type DeviceView struct {
 	Problem   string      `json:"problem,omitempty"`
 	// NotHeard are the words in important_devices of which no log shows a device.
 	NotHeard []string `json:"important_not_heard,omitempty"`
+	// Advised is true when the seen devices are compared with advisories.
+	Advised       bool   `json:"advisories_compared,omitempty"`
+	AdviceProblem string `json:"advisory_problem,omitempty"`
 }
 
 var (
@@ -788,6 +795,14 @@ func (s *Shield) Devices(which string, limit int) (DeviceView, error) {
 		}
 	}
 	slices.Sort(view.NotHeard)
+	if a := s.seenAdvice; a != nil {
+		a.mu.Lock()
+		view.Advised, view.AdviceProblem = true, a.problem
+		if a.left > 0 && a.problem == "" {
+			view.AdviceProblem = fmt.Sprintf("%d devices were not compared, because more than %d different products were seen", a.left, maxSeenProducts)
+		}
+		a.mu.Unlock()
+	}
 	list := w.devices
 	if which != "" {
 		d := w.find(which)
@@ -799,6 +814,7 @@ func (s *Shield) Devices(which string, limit int) (DeviceView, error) {
 	for _, d := range list {
 		row := DeviceRow{SeenDevice: *d, CardMaker: s.makers.of(d.MAC), Contacts: len(d.Talks), Learning: w.learning(d)}
 		row.IPs, row.Protocols, row.Sources, row.Talks, row.Judged, row.lost, row.heard = slices.Clone(d.IPs), slices.Clone(d.Protocols), slices.Clone(d.Sources), nil, nil, nil, nil
+		row.Advised, row.Advice = nil, s.adviceFor(d, which != "")
 		if len(d.IPs) > 0 {
 			row.Zone = s.zones.of(d.IPs[0])
 		}

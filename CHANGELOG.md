@@ -132,6 +132,7 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 - New: the syslog input takes [TLS connections](docs/network-logs.md#syslog-over-tls) (`syslog.tls_port`), also with certificates of the senders.
 - `blocked_countries` and `geo_mode` of `network_guardian` now work for the addresses in your logs, with [a country file that you download](docs/network-logs.md#visitors-from-countries-that-you-do-not-expect). Before, they only compared events that named a country.
 - New: plants and devices. 1-SEC can [remember the devices](docs/optional-checks.md) in your network logs (`1sec devices`), learn who talks to each controller and report new partners, check which zones may talk to each other, and raise an alert when a value is written outside your own limits. It reports and does not stop an order.
+- New: [security advisories](docs/optional-checks.md#check-devices-against-an-inventory-and-vendor-advisories) are also compared with the devices that your network logs show (`device_list` with `csaf_advisories`), not only with your own file.
 - New: one alert when [a device that you named as important goes silent](docs/optional-checks.md#hear-when-an-important-device-goes-silent) (`important_devices`).
 - One sender that gives a dangerous order to many controllers raises one alert at once and one sum that names the others.
 - What 1-SEC learned about a controller stays with its address when another device claims that address. Plants with public addresses are judged by the `zones` setting.
