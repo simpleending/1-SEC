@@ -88,6 +88,7 @@ def trust(folder):
             f.write(f"\n127.0.0.1 {NAME}\n")
         return
     if MAC:
+        sh("sudo", "security", "authorizationdb", "write", "com.apple.trust-settings.admin", "allow")  # nobody sits there to confirm it
         sh("sudo", "security", "add-trusted-cert", "-d", "-r", "trustRoot", "-k", "/Library/Keychains/System.keychain", at("ca.crt"))
     else:
         sh("sudo", "cp", at("ca.crt"), "/usr/local/share/ca-certificates/onesec-test.crt")

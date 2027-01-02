@@ -113,7 +113,7 @@ func explainAlertExplain(settings map[string]any) string {
 		return header + "Route             " + name + "\nYou did not agree to share alert details with it, so nothing is sent.\n"
 	}
 	out := header + "Route             " + name + "\n" +
-		"Only when a person asks: the alert and up to 12 alerts around it, at most 6,000 bytes.\n" +
+		"Only when a person asks: one alert with up to 12 others around it, or one incident, or a question. At most 6,000 bytes of them.\n" +
 		"Recognized secrets are removed. Others are not.\n"
 	if cloud {
 		return out + "Recognized names, hosts and addresses are replaced by placeholders. Each request can cost money.\n"
