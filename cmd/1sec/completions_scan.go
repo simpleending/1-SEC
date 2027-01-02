@@ -28,7 +28,7 @@ var secondCommands = []secondCommand{
 	{"scan", "secrets", true, true, []string{"fail-on=" + failLevels, "format=" + scanFormats, "json", "output=file", "history", "staged", "install-hook",
 		"known-findings=file", "write-known-findings=file", "reason=text", "allow-unchecked", "exclude=text"}},
 	{"scan", "image", false, true, packageScanOptions},
-	{"service", "install", false, false, []string{"yes", "dry-run", "no-start"}},
+	{"service", "install", false, false, []string{"yes", "dry-run", "no-start", "full"}},
 	{"service", "uninstall", false, false, []string{"yes", "dry-run", "purge"}},
 	{"service", "status", false, false, []string{"json"}},
 	{"exposure", "update", false, false, []string{"ecosystem=text", "project=dir", "no-kev", "epss", "import=text", "data-dir=dir", "show"}},

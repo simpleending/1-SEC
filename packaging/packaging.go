@@ -9,6 +9,11 @@ import _ "embed"
 //go:embed systemd/1sec.service
 var SystemdUnit string
 
+// SystemdFull gives that service the rights to see and stop everything.
+//
+//go:embed systemd/1sec.service.d/30-full.conf
+var SystemdFull string
+
 // ServiceConfig are the first settings of the service on Linux.
 //
 //go:embed service/config.yaml

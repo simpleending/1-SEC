@@ -238,8 +238,14 @@ func (wevtLogs) unaudited(groups []string) ([]string, error) {
 
 // auditState reads whether one part of the audit policy is on. It changes nothing.
 func auditState(part windows.GUID) (bool, error) {
+	recorded, err := auditBits(part)
+	return recorded != 0, err
+}
+
+// auditBits is 1 when success is recorded, 2 for failure and 3 for both.
+func auditBits(part windows.GUID) (uint32, error) {
 	if err := auditQuery.Find(); err != nil {
-		return false, err
+		return 0, err
 	}
 	// AUDIT_POLICY_INFORMATION: the part, what is recorded, the category.
 	var info *struct {
@@ -252,9 +258,9 @@ func auditState(part windows.GUID) (bool, error) {
 		if errors.Is(err, windows.ERROR_PRIVILEGE_NOT_HELD) {
 			err = errAccessNo
 		}
-		return false, err
+		return 0, err
 	}
-	on := info.recorded&3 != 0 // 1 success, 2 failure
+	recorded := info.recorded & 3
 	_, _, _ = auditFree.Call(uintptr(unsafe.Pointer(info)))
-	return on, nil
+	return recorded, nil
 }

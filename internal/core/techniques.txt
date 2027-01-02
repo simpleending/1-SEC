@@ -499,6 +499,7 @@ vm_disk_attached: T1003.003, T1578
 vm_encryption: T1486
 vm_power_off: T1529
 vm_snapshot_delete: T1490
+watched_folder_away: -
 wiper_activity: T1561; T1561.001
 [runtime_watcher]
 account_weakened: T1098; T1222.002
@@ -539,6 +540,7 @@ hidden_process: T1014
 kernel_module_loaded: T1547.006
 kernel_module_open_folder: T1014, T1547.006
 kernel_program_loaded: T1014
+known_files_unread: -
 known_malicious_file: T1204.002
 library_path_hijack: T1574.006
 log_cleared: T1685.005

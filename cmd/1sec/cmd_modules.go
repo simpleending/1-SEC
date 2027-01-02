@@ -116,6 +116,9 @@ func validateCLIConfig(cfg *core.Config) ([]string, []string) {
 	warnings, issues := cfg.Validate()
 	warnings = append(warnings, network.CountryWarnings(cfg)...)
 	warnings = append(warnings, auth.DecoyWarnings(cfg)...)
+	if cfg.IsModuleEnabled(ransomware.ModuleName) {
+		warnings = append(warnings, ransomware.SettingWarnings(cfg.GetModuleSettings(ransomware.ModuleName))...)
+	}
 	return append(warnings, unknownModuleSettings(cfg)...), append(issues, moduleConfigIssues(cfg)...)
 }
 

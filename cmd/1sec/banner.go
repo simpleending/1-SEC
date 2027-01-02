@@ -180,6 +180,7 @@ var commandCatalog = []commandSummary{
 	{"rust", "Check Rust sidecar engine status"},
 	{"enforce", "Manage automated threat response / enforcement"},
 	{"isolate", "Cut this computer off the network for a limited time"},
+	{"usb", "Block new USB storage on Linux, or allow it again"},
 	{"restore", "Get files back from copies that the system or a backup has"},
 	{"collect", "Start reference collectors (log tailers, GitHub)"},
 	{"archive", "Manage cold archive (status, list, restore)"},
