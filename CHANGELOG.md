@@ -215,6 +215,7 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 
 ### Alerts, incidents and daily use
 
+- New: alerts can open [issues in Jira](docs/connect-your-systems.md#incidents-in-pagerduty-and-tickets-in-servicenow-or-jira), in the cloud or on your own server (`type: jira`). One issue for each alert, with an hourly limit. Tested with a stand-in, not with a real account.
 - New: `1sec service install` lets systemd, launchd or Windows [start 1-SEC and keep it running](docs/service.md). It shows every step first, only warns until you change the settings, and can be removed completely. `1sec up --log-file` writes a log with a size limit.
 - New: a recipe for deb and rpm packages in `packaging/linux`. Installing a package starts nothing.
 - New: `GET /api/v1/metrics/prometheus` gives the numbers of the engine to Prometheus. It always needs a key.
@@ -241,7 +242,7 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 - [Send alerts to a log system](docs/connect-your-systems.md#send-alerts-to-a-log-system-siem) with `alerts.outputs`: syslog over UDP, TCP or TLS in CEF, LEEF or JSON, Splunk HTTP Event Collector, and Elasticsearch or OpenSearch. The server may be inside your network. It is off by default and set only in the settings file.
 - [Alerts by email](docs/connect-your-systems.md#alerts-by-email): an `email` output sends alerts over SMTP with required TLS. The first alert goes at once, later ones are grouped, and an hourly limit applies.
 - New: `report: weekly` or `daily` at an email output adds a [regular report](docs/connect-your-systems.md#alerts-by-email). It counts the alerts by kind, names what is still open, and comes on quiet days too.
-- New: alert outputs for [PagerDuty and ServiceNow](docs/connect-your-systems.md#incidents-in-pagerduty-and-tickets-in-servicenow). PagerDuty also follows when an alert is acknowledged, closed or reopened. ServiceNow gets one ticket for each alert, also after a lost answer. Both have an hourly limit for each severity. Tested against stand-ins only.
+- New: alert outputs for [PagerDuty and ServiceNow](docs/connect-your-systems.md#incidents-in-pagerduty-and-tickets-in-servicenow-or-jira). PagerDuty also follows when an alert is acknowledged, closed or reopened. ServiceNow gets one ticket for each alert, also after a lost answer. Both have an hourly limit for each severity. Tested against stand-ins only.
 - Fixed: an alert that was closed while PagerDuty did not answer no longer calls anybody afterwards, reminders about an alert stay in its incident, and a failed search at ServiceNow no longer leads to a second ticket.
 - The terminal dashboard shows delivery counts on a busy engine, and those of alert webhooks. Before, they became "unknown" after about 80 deliveries.
 - The log no longer holds full webhook addresses, only the name of the receiver. Addresses of chat services contain a secret.

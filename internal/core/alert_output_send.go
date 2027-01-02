@@ -2,6 +2,7 @@ package core
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/base64"
@@ -135,6 +136,8 @@ type httpOutput struct {
 	kind, url, index string
 	key              string // of PagerDuty, which wants it in the body; never logged or stored
 	authorization    string // holds the token; never logged or stored
+	project          string // of Jira
+	issueType        string // of Jira
 	client           *http.Client
 	newest           *lru.Cache[string, int64] // the order of the last message about each PagerDuty incident
 }
@@ -145,7 +148,7 @@ func newHTTPOutput(o OutputConfig) (*httpOutput, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &httpOutput{kind: o.Type, index: o.Index}
+	s := &httpOutput{kind: o.Type, index: o.Index, project: o.Project, issueType: cmp.Or(o.IssueType, defaultJiraIssue)}
 	s.newest, _ = lru.New[string, int64](mostTickets)
 	if o.TokenEnv != "" {
 		token := strings.TrimSpace(os.Getenv(o.TokenEnv))
@@ -157,7 +160,7 @@ func newHTTPOutput(o OutputConfig) (*httpOutput, error) {
 			s.authorization = "Splunk " + token
 		case o.Type == "pagerduty":
 			s.key = token
-		case o.Auth == "basic" || o.Type == "servicenow" && o.Auth == "": // the variable holds user:password
+		case o.Auth == "basic" || (o.Type == "servicenow" || o.Type == "jira") && o.Auth == "": // the variable holds user:password
 			s.authorization = "Basic " + base64.StdEncoding.EncodeToString([]byte(token))
 		case o.Auth == "bearer":
 			s.authorization = "Bearer " + token
@@ -256,7 +259,7 @@ func outputDocumentID(id string) bool {
 }
 
 func (s *httpOutput) send(ctx context.Context, delivery *WebhookDelivery) (int, error) {
-	if s.kind == "pagerduty" || s.kind == "servicenow" {
+	if s.kind == "pagerduty" || s.kind == "servicenow" || s.kind == "jira" {
 		return s.ticket(ctx, delivery.Payload)
 	}
 	status, err := s.post(ctx, delivery.Payload)

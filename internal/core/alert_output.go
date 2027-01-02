@@ -37,6 +37,10 @@ type OutputConfig struct {
 	Index    string `yaml:"index,omitempty" json:"index,omitempty"`
 	CAFile   string `yaml:"ca_file,omitempty" json:"ca_file,omitempty"`
 
+	// For type jira.
+	Project   string `yaml:"project,omitempty" json:"project,omitempty"`
+	IssueType string `yaml:"issue_type,omitempty" json:"issue_type,omitempty"`
+
 	// For type email; address is the server and protocol starttls, tls or plain.
 	From         string   `yaml:"from,omitempty" json:"from,omitempty"`
 	To           []string `yaml:"to,omitempty" json:"to,omitempty"`
@@ -64,7 +68,12 @@ var (
 
 // AlertOutputTypes are the supported values of type.
 func AlertOutputTypes() []string {
-	return []string{"syslog", "splunk_hec", "elasticsearch", "email", "pagerduty", "servicenow"}
+	return []string{"syslog", "splunk_hec", "elasticsearch", "email", "pagerduty", "servicenow", "jira"}
+}
+
+// opensTickets is true for a service where each alert calls somebody or makes a ticket.
+func (o OutputConfig) opensTickets() bool {
+	return o.Type == "pagerduty" || o.Type == "servicenow" || o.Type == "jira"
 }
 
 // withURL fills in the public address of PagerDuty.
@@ -111,6 +120,8 @@ func (o OutputConfig) check() error {
 		allowed = []string{"url", "token_env", "ca_file", "min_severity", "max_per_hour"}
 	case "servicenow":
 		allowed = []string{"url", "token_env", "auth", "ca_file", "min_severity", "max_per_hour"}
+	case "jira":
+		allowed = []string{"url", "token_env", "auth", "ca_file", "project", "issue_type", "min_severity", "max_per_hour"}
 	default:
 		return fmt.Errorf("type %q is unknown (use %s)", o.Type, strings.Join(AlertOutputTypes(), ", "))
 	}
@@ -126,7 +137,7 @@ func (o OutputConfig) check() error {
 	}
 	for _, field := range []struct{ name, value string }{
 		{"address", o.Address}, {"protocol", o.Protocol}, {"format", o.Format}, {"framing", o.Framing}, {"url", o.URL},
-		{"token_env", o.TokenEnv}, {"auth", o.Auth}, {"index", o.Index}, {"ca_file", o.CAFile},
+		{"token_env", o.TokenEnv}, {"auth", o.Auth}, {"index", o.Index}, {"ca_file", o.CAFile}, {"project", o.Project}, {"issue_type", o.IssueType},
 		{"from", o.From}, {"to", strings.Join(o.To, ",")}, {"username", o.Username}, {"password_env", o.PasswordEnv},
 		{"min_severity", o.MinSeverity}, {"group_minutes", number(o.GroupMinutes)}, {"max_per_hour", number(o.MaxPerHour)}, {"report", o.Report}, {"report_hour", hour},
 	} {
@@ -162,7 +173,7 @@ func (o OutputConfig) check() error {
 			if o.Index != "" && !splunkIndex.MatchString(o.Index) {
 				return fmt.Errorf("index %q is not a Splunk index name", o.Index)
 			}
-		} else if o.Type == "pagerduty" || o.Type == "servicenow" {
+		} else if o.opensTickets() {
 			if o.TokenEnv == "" {
 				return errors.New("token_env is required")
 			}
@@ -171,6 +182,11 @@ func (o OutputConfig) check() error {
 			}
 			if err := o.checkPace(); err != nil {
 				return err
+			}
+			if o.Type == "jira" {
+				if err := o.checkJira(); err != nil {
+					return err
+				}
 			}
 		} else {
 			switch o.Auth {
@@ -330,7 +346,7 @@ func newAlertOutputs(cfg *Config, logger zerolog.Logger) (*AlertOutputs, error) 
 			}
 			p.target, p.close = o.Type+"+"+s.url, s.client.CloseIdleConnections
 			p.retry.send, p.retry.Workers = s.send, 2
-			if o.Type == "pagerduty" || o.Type == "servicenow" {
+			if o.opensTickets() {
 				p.retry.Workers, p.retry.ordered = 1, true // opened before closed
 				out := p.alertOutput
 				p.tickets = newTicketGroup(o, func(payload map[string]interface{}) { out.queue.Enqueue(out.target, payload, nil) })

@@ -622,7 +622,7 @@ alerts:
 
 - **Message:** Slack (`hooks.slack.com/services/`), Discord (`discord.com/api/webhooks/`) and Teams (addresses from the Workflows app, and `*.webhook.office.com`) get a readable message. Every other receiver gets the alert as JSON. In a chat, the first alert of a module and each more serious one arrive at once. The others follow as one summary every 30 seconds, because these services accept about one message per second. `enforcement.alert_batching` replaces this grouping; with `enabled: false`, each alert is one message.
 - **Tickets in Jira Cloud:** make an automation rule with the trigger "Incoming webhook" and the action "Create issue". Add `<webhook URL>/<secret>` to `webhook_urls`. In the rule, `{{webhookData.title}}`, `{{webhookData.severity}}`, `{{webhookData.description}}` and `{{webhookData.id}}` are the fields of the alert. Add a condition on the severity, or every alert becomes a ticket. This follows the documentation of Atlassian and is not tested with a real Jira.
-- **PagerDuty and ServiceNow:** use [`alerts.outputs`](#incidents-in-pagerduty-and-tickets-in-servicenow).
+- **PagerDuty, ServiceNow and Jira:** use [`alerts.outputs`](#incidents-in-pagerduty-and-tickets-in-servicenow-or-jira).
 - **Address:** a receiver needs a public address. The engine refuses private, loopback and redirected destinations and puts the alert with the reason in the failed deliveries. For a log server inside your network, use [`alerts.outputs`](#send-alerts-to-a-log-system-siem) or read alerts from the API.
 - **Deliveries:** a stored delivery is retried until the receiver answers with a 2xx status. A restart can repeat it but does not lose it. If the receiver refuses it with a 4xx status other than 429, it moves to the `dead` folder. Nothing is deleted from that folder, so remove old files yourself. An alert waits a moment to be stored; a crash or power loss in that moment loses it. Drop repeats by the `X-1SEC-Delivery-ID` header. The folder holds alert content and webhook addresses; the engine limits it to its own user. A delivery that gets no answer for 7 days, or whose address you remove from the settings, also moves to `dead`. At most 10,000 pending and 10,000 refused deliveries are stored.
 - **Summaries:** to get one message per module and source address in place of one per alert, set `enforcement.alert_batching.enabled: true`. A summary has the number of alerts, the highest severity and up to five alert IDs. Alerts wait up to `window_duration` (30 seconds by default) in memory, also critical ones. A normal stop sends what is waiting; a crash loses those messages but not the stored alerts.
@@ -798,7 +798,7 @@ alerts:
 - **Restarts:** with `delivery_dir`, messages wait on disk. Alerts that are still being collected are saved when the engine stops normally, but are lost if it is killed.
 - **Status:** `sent` counts messages. `collecting`, `held_by_hourly_limit` and `not_listed` show what the grouping and the limit did.
 
-### Incidents in PagerDuty and tickets in ServiceNow
+### Incidents in PagerDuty and tickets in ServiceNow or Jira
 
 ```yaml
 alerts:
@@ -815,13 +815,21 @@ alerts:
       url: https://example.service-now.com   # /api/now/table/incident is added
       token_env: SERVICENOW_LOGIN        # user:password
       auth: basic                        # basic (default) or bearer, with an OAuth token
+    - name: tickets
+      type: jira
+      url: https://company.atlassian.net # or the address of your own Jira Data Center
+      project: SEC                       # the key of the project
+      issue_type: Task                   # default
+      token_env: JIRA_LOGIN              # for Jira Cloud: mail address:API token
+      # auth: bearer                     # for a personal access token of Jira Data Center
 ```
 
 - **PagerDuty:** an alert opens an incident. When somebody acknowledges, resolves or reopens the alert in 1-SEC, or marks it as false, PagerDuty follows. A change in PagerDuty does not come back to 1-SEC.
 - **ServiceNow:** an alert makes one record with title, text, impact and urgency. Its `correlation_id` is `1sec-` and the alert ID. 1-SEC looks for that ID first, so a repeated delivery makes no second record. Use an account with the right to read and create records of this table only. Without the right to read, a lost answer can make a second record. 1-SEC does not close records. For another table, give its full address, such as `https://example.service-now.com/api/now/table/sn_si_incident`.
+- **Jira:** an alert makes one issue with title, text and three labels: `1-SEC`, the severity such as `1sec-high`, and `1sec-` with the alert ID. 1-SEC looks for the last label first, so a repeated delivery makes no second issue. Jira can take some seconds until its search knows a new issue, so a second one is possible after a lost answer. The account needs the rights to browse the project and to create issues, and the field "Labels" must be on the form for new issues. When Jira refuses an issue, `last_error` holds its reason. 1-SEC sets no priority and closes nothing. The text stands in a block that Jira shows as it is, so that nothing in it becomes a link or calls a person.
 - **Limit:** each severity has its own `max_per_hour`, so a flood of High alerts does not hold back a Critical one. When the limit is reached, one message says so. Further alerts are only in 1-SEC, and `held_by_hourly_limit` counts them.
 - **What leaves your network:** title, severity, module, type, time, computer, address, account, alert ID, a short description and next steps. Commands are cut and values that look like secrets are hidden, as for email. Raw records are not sent.
-- Both follow the documentation of the makers and were tested against stand-ins, not with a real account.
+- All three follow the documentation of the makers and were tested against stand-ins, not with a real account.
 
 ## Check readiness separately from liveness
 

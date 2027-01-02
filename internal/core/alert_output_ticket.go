@@ -18,7 +18,7 @@ import (
 	lru "github.com/hashicorp/golang-lru/v2"
 )
 
-// Outputs of type pagerduty and servicenow: each alert calls somebody or opens
+// Outputs of type pagerduty, servicenow and jira: each alert calls somebody or opens
 // a ticket, so only serious ones go out, and not without end.
 
 const (
@@ -156,7 +156,7 @@ func (n ticketNote) text() string {
 	return strings.Join(append(lines, "", "More: 1sec alerts get "+n.Alert.ID), "\n")
 }
 
-// ticket sends one note to PagerDuty or ServiceNow.
+// ticket sends one note to PagerDuty, ServiceNow or Jira.
 func (s *httpOutput) ticket(ctx context.Context, payload map[string]interface{}) (int, error) {
 	var n ticketNote
 	data, err := json.Marshal(payload)
@@ -168,6 +168,9 @@ func (s *httpOutput) ticket(ctx context.Context, payload map[string]interface{})
 	}
 	if s.kind == "servicenow" {
 		return s.serviceNow(ctx, n)
+	}
+	if s.kind == "jira" {
+		return s.jira(ctx, n)
 	}
 	// After an outage, deliveries can arrive in another order. What is older than
 	// the last word about this alert must not open it again.
