@@ -4,7 +4,7 @@ name: Real identity provider checks
 
 on:
   push:
-    branches: ["feat/v*", "test/build-signins"]
+    branches: ["feat/v*"]
 
 permissions:
   contents: read

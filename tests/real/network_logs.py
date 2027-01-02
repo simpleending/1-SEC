@@ -381,6 +381,9 @@ def hidden():
             e.start()
         # It sends the form of its records only now and then, so the engine has to be there first.
         flows = softflowd("10", sources["NetFlow"]["listen"].rsplit(":", 1)[1])
+        # softflowd 1.1 stops reading when it has no open flow, as on a cable where nobody
+        # talks for some seconds. A person who asks each second whether the server is there keeps it awake.
+        tunnel.append(background("ip", "netns", "exec", "office", "ping", "-q", "-i", "1", "-I", QUIET, HERE)[0])
 
         def person():  # opens a page when it is needed
             for pause in (2, 14, 3, 27, 5, 9, 1, 19, 4, 12, 31, 2, 7):
@@ -443,7 +446,7 @@ def hidden():
         stop.set()
         for name, e in engines.items():
             about = [a for a in serious(e) if QUIET in a["description"] or "shop.example" in a["description"]]
-            check(f"{ROW} {name} quiet beside it", not about, f"the person at work: {brief(about)}; all: {brief(serious(e))}")
+            check(f"{ROW} {name} quiet beside it", not about, f"the person at work and the ping each second: {brief(about)}; all: {brief(serious(e))}")
     finally:
         stop.set()
         for e in engines.values():

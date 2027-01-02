@@ -23,8 +23,9 @@ GUESSES = 12  # the documented max_failures_per_minute is 10
 
 
 def data_folder(folder):
-    """SQL Server does not start on a disk with physical sectors above 4096 bytes, and
-    some runners have one. A disk in a file of the old format has small sectors."""
+    """On one runner the setup could not start the server (0x851A0019). A disk with
+    physical sectors above 4096 bytes is a possible cause, and runners differ. So the data
+    goes on a disk in a file of the old format, which has small sectors on every runner."""
     subprocess.run(["fsutil", "fsinfo", "sectorinfo", "C:"], timeout=60)
     script = os.path.join(folder, "disk.txt")
     with open(script, "w") as f:
