@@ -7,6 +7,8 @@ scan runs inside that namespace against this runner only.
 1. Suricata, Zeek and softflowd watch the cable. An ordinary minute of web pages
    and name lookups must stay quiet. Then come a port scan, lookups of names
    that do not exist, and one request that a test rule of each sensor matches.
+   Two certificates: one of an own server that begins only tomorrow, and one of a
+   server in the internet that no known authority signed.
 2. iptables and then UFW stop and log a scan. The lines arrive by rsyslog, from
    a file and from the systemd journal.
 3. Made-up syslog lines name an innocent address. It must not be blocked.
@@ -72,7 +74,7 @@ def engine(name, sources=(), **extra):
     """An engine that only reads what this test gives it."""
     if sources:
         extra["collectors"] = {"enabled": True, "sources": list(sources)}
-    return Engine({"network_guardian": {}, "runtime_watcher": {"process_monitor": False, "realtime_enabled": False}},
+    return Engine({"network_guardian": {}, "quantum_crypto": {}, "runtime_watcher": {"process_monitor": False, "realtime_enabled": False}},
                   extra=extra, folder=tempfile.mkdtemp(prefix=name + "-", dir=WORK), name=name)
 
 
@@ -137,9 +139,30 @@ def servers():
     with open(os.path.join(WORK, "san"), "w") as f:
         f.write("subjectAltName=DNS:shop.example\n")
     made("x509", "-req", "-in", "shop.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial", "-days", "300", "-extfile", "san", "-out", "shop.pem")
-    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    tls.load_cert_chain(os.path.join(WORK, "shop.pem"), os.path.join(WORK, "shop.key"))
-    for port, wrap in ((8080, None), (8443, tls)):
+    # An authority that Zeek is told to know, and a certificate of the Lab CA that begins tomorrow.
+    made("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "365", "-subj", "/CN=Known Lab CA", "-keyout", "known.key", "-out", "known.pem")
+    made("x509", "-in", "known.pem", "-outform", "DER", "-out", "known.der")
+    for name, ca in (("bank", "known"), ("odd", "ca"), ("early", "ca")):
+        made("req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", f"/CN={name}.example", "-keyout", name + ".key", "-out", name + ".csr")
+        if name != "early":
+            made("x509", "-req", "-in", name + ".csr", "-CA", ca + ".pem", "-CAkey", ca + ".key", "-CAcreateserial", "-days", "300", "-out", name + ".pem")
+    with open(os.path.join(WORK, "ca.cnf"), "w") as f:
+        f.write("[ca]\ndefault_ca=lab\n[lab]\ndatabase=index\nnew_certs_dir=.\nserial=number\ndefault_md=sha256\npolicy=any\n[any]\ncommonName=supplied\n")
+    open(os.path.join(WORK, "index"), "w").close()
+    with open(os.path.join(WORK, "number"), "w") as f:
+        f.write("1000\n")
+    day = datetime.datetime.now(datetime.timezone.utc)
+    made("ca", "-batch", "-config", "ca.cnf", "-in", "early.csr", "-cert", "ca.pem", "-keyfile", "ca.key", "-out", "early.pem",
+         "-startdate", (day + datetime.timedelta(hours=30)).strftime("%Y%m%d%H%M%SZ"), "-enddate", (day + datetime.timedelta(days=300)).strftime("%Y%m%d%H%M%SZ"))
+
+    def context(name, *older):
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(os.path.join(WORK, name + ".pem"), os.path.join(WORK, name + ".key"))
+        if older:  # TLS 1.3 would hide the certificate from the sensors
+            tls.maximum_version = ssl.TLSVersion.TLSv1_2
+        return tls
+
+    for port, wrap in ((8080, None), (8443, context("shop")), (8444, context("shop", 1)), (8445, context("bank", 1)), (8446, context("odd", 1)), (8447, context("early", 1))):
         server = http.server.ThreadingHTTPServer(("0.0.0.0", port), Page)
         if wrap:
             server.socket = wrap.wrap_socket(server.socket, server_side=True)
@@ -148,6 +171,11 @@ def servers():
                "--address=/shop.example/" + HERE, "--local=/com/")
     if not wait(lambda: HERE in office("dig", "@" + HERE, "+short", "+time=1", "+tries=1", "shop.example", check_exit=False).stdout, 20):
         raise RuntimeError("the name server does not answer: " + text(os.path.join(WORK, "dnsmasq.log")))
+
+
+def certificate(name, address, port):
+    """The office goes on with this server, whatever its certificate says."""
+    office("curl", "-sS", "-k", "-m", "5", "-o", "/dev/null", "--interface", OFFICE, "--resolve", f"{name}.example:{port}:{address}", f"https://{name}.example:{port}/")
 
 
 def browse(path="/"):
@@ -176,8 +204,12 @@ def suricata():
 def zeek():
     folder = os.path.join(WORK, "zeek")
     os.makedirs(folder)
+    with open(os.path.join(WORK, "known.der"), "rb") as f:
+        known = "".join(f"\\x{byte:02x}" for byte in f.read())
     with open(os.path.join(WORK, "lab.zeek"), "w") as f:
-        f.write("""redef LogAscii::use_json = T;
+        f.write(f"""@load protocols/ssl/validate-certs
+redef SSL::root_certs += {{ ["CN=Known Lab CA"] = "{known}" }};
+""" + """redef LogAscii::use_json = T;
 redef enum Notice::Type += { Lab_Marker };
 event http_request(c: connection, method: string, original_URI: string, unescaped_URI: string, version: string)
     {
@@ -220,11 +252,25 @@ def sensors():
         end = time.monotonic() + 60
         while time.monotonic() < end:
             browse()
+            certificate("shop", HERE, 8444)    # an own authority inside
+            certificate("bank", PUBLIC, 8445)  # a known authority in the internet
             time.sleep(1)
         for name, e in engines.items():
             read = wait(lambda e=e: lines(e), 60, 2)
             found = serious(e)
             check(f"{ROW} {name} quiet", read and not found, f"records were read: {bool(read)}; ordinary traffic gives {brief(found)}")
+
+        for name in ("Suricata", "Zeek"):
+            about = engines[name].alerts("quantum_crypto", "cert_unknown_authority") + engines[name].alerts("quantum_crypto", "cert_not_yet_valid")
+            check(f"{ROW} {name} good certificates", not about, f"an own authority inside and a known one in the internet: {brief(about)}")
+        for _ in range(3):
+            certificate("early", HERE, 8447)
+            certificate("odd", PUBLIC, 8446)
+        for name in ("Suricata", "Zeek"):
+            expect_one(f"{name} begins tomorrow", lambda e=engines[name]: e.alerts("quantum_crypto", "cert_not_yet_valid"), "an own server with a certificate from tomorrow", "MEDIUM", 60)
+        expect_one("Zeek unknown authority", lambda: engines["Zeek"].alerts("quantum_crypto", "cert_unknown_authority"), "a server in the internet that nobody vouches for", "LOW", 60)
+        silent = [a for a in engines["Suricata"].alerts("quantum_crypto", "cert_unknown_authority")]
+        check(f"{ROW} Suricata unknown authority", not silent, f"Suricata does not check the chain, so nothing is claimed: {brief(silent)}")
 
         browse("/lab-marker")
         for i in range(140):

@@ -255,6 +255,9 @@ func (s *sensorState) certificate(p sensorPair, fingerprint, subject, issuer str
 			event.Details["lifetime_days"] = int(until.Sub(from).Hours() / 24)
 		}
 	}
+	if early := time.Until(from); own && from.Before(until) && early > time.Hour { // clocks differ a little
+		event.Details["days_until_valid"] = math.Ceil(early.Hours() / 24)
+	}
 	return []*core.SecurityEvent{event}
 }
 

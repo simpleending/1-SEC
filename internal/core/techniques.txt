@@ -430,8 +430,10 @@ cbom_certificates_expiring: -
 cbom_reload_failed: -
 cbom_summary: -
 cert_expiry: -
+cert_not_yet_valid: -
 cert_quantum_vulnerable: -
 cert_sig_quantum_vulnerable: -
+cert_unknown_authority: -
 cert_weak_signature: -
 certificate_for_other_user: T1649
 certificate_swapped: T1557

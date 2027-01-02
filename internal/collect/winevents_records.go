@@ -232,6 +232,8 @@ func (p *windowsParser) events(r *windowsRecord, now time.Time, status *WindowsL
 		return p.remoteDesktop(r, now)
 	case taskLog:
 		return p.taskFromFile(r, now, repeated)
+	case applicationLog:
+		return one(p.sqlServer(r))
 	case systemLog:
 		if shutsDown(r) {
 			p.downs = append(p.downs[max(len(p.downs)-15, 0):], r.at)

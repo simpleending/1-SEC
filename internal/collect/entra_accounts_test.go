@@ -95,8 +95,8 @@ func TestEntraAccounts(t *testing.T) {
 	if !strings.Contains(told, "30 days: backup") || !strings.Contains(told, "run out: old page") || strings.Contains(told, "unknown") {
 		t.Fatal(told)
 	}
-	want := `app backup: administrator key_older_than_a_year
-ana@contoso.com: no_second_factor password_older_than_a_year
+	want := `ana@contoso.com: no_second_factor password_older_than_a_year
+app backup: administrator key_older_than_a_year
 boss@contoso.com: administrator unused_90_days
 kim_fabrikam.com#EXT#@contoso.com: never_used
 old@contoso.com: `

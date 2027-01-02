@@ -344,6 +344,7 @@ Use one `windows_events` source, and remove a `windows_signins` source, because 
 | `remote_desktop` | Remote Desktop sessions (21, 25) | On by default |
 | `sysmon` | The Sysmon log, and from the System log only that Windows shuts down (13, 109, 1074, 6006) | Sysmon installed |
 | `shares` | Files written over the network (5145). Not read unless you name it, because a file server writes very many | "Audit Detailed File Share" |
+| `sqlserver` | Refused sign-ins at Microsoft SQL Server (18456, 18470, 18486), and accepted ones (18453, 18454). Not read unless you name it | Refused ones are on by default. For accepted ones, choose "Both failed and successful logins" in the server properties |
 
 - **Rights:** the Security log needs administrator rights. Without them the other logs are still read, and `1sec status` says `no rights`.
 - **Status:** `1sec status` shows each log: read, turned off, not installed or not readable. It also names groups for which Windows writes nothing because auditing is off. 1-SEC never changes the auditing policy or a log.
@@ -353,6 +354,7 @@ Use one `windows_events` source, and remove a `windows_signins` source, because 
 - **Responses:** these events raise alerts, but never start a response on this computer by themselves.
 - **Secrets:** the text of a script stays in the reader. Only the name of the rule and a short part without known forms of passwords go on. Command lines, registry values and commands that Defender found are stored in the same way.
 - **Addresses of account changes:** the address comes from the sign-in of the person. For a session that began before the engine the log gives no address, so the alert has none, and a new password set by an administrator is then Medium.
+- **SQL Server:** guessed passwords raise the same alerts as for other servers. To keep the usual groups, name them all beside `sqlserver`. Every program on the computer may write a false record into the Application log, and the name in a record is what somebody typed.
 - **Domain controllers:** 1-SEC knows only the controller whose own log it reads. Any other computer account that copies the password hashes is reported once as Medium, also when it is a real second controller. A name in a record or in DNS is not accepted as proof, because an attacker can write one.
 - **Sysmon stopped:** the record does not say why. When Windows was told to shut down within five minutes of it, the alert is Low, else Medium. It was not tested whether Sysmon writes this record at every shutdown, and somebody with administrator rights can write a false shutdown record.
 

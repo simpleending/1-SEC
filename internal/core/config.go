@@ -267,12 +267,12 @@ func checkNames(what string, names, known []string) error {
 }
 
 // WindowsEventGroups are the kinds of records that windows_events can read.
-// The last ones are left out unless they are named, because a busy file server
-// writes very many of them.
+// The last ones are left out unless they are named: a busy file server writes
+// very many records, and few computers have SQL Server.
 var (
 	WindowsEventGroups = []string{"signins", "powershell", "processes", "services", "tasks", "logs", "accounts", "kerberos",
 		"directory", "defender", "remote_desktop", "sysmon"}
-	WindowsEventExtraGroups = []string{"shares"}
+	WindowsEventExtraGroups = []string{"shares", "sqlserver"}
 )
 
 // WindowsGroups returns the groups that a windows_events source reads.

@@ -251,6 +251,67 @@ func TestZeekCertificateFindsItsServer(t *testing.T) {
 	}
 }
 
+// Zeek's own check counts for servers in the internet, and only when the
+// computer went on.
+func TestZeekUnknownAuthority(t *testing.T) {
+	hello := func(from, server, established, status string) string {
+		return fmt.Sprintf(`{"ts":%d,"uid":"C1","id.orig_h":"%s","id.orig_p":51000,"id.resp_h":"%s","id.resp_p":443,"version":"TLSv12","server_name":"api.example","established":%s,"cert_chain_fps":["%s"],"validation_status":"%s"}`, time.Now().Unix(), from, server, established, sumA, status)
+	}
+	const unknown = "unable to get local issuer certificate"
+	for name, c := range map[string]struct {
+		line string
+		want int
+	}{
+		"went on":            {hello("10.0.0.5", "203.0.113.9", "true", unknown), 1},
+		"own root sent too":  {hello("10.0.0.5", "203.0.113.9", "true", "self-signed certificate in certificate chain"), 1},
+		"turned away":        {hello("10.0.0.5", "203.0.113.9", "false", unknown), 0},
+		"good":               {hello("10.0.0.5", "203.0.113.9", "true", "ok"), 0},
+		"vouches for itself": {hello("10.0.0.5", "203.0.113.9", "true", "self signed certificate"), 0},
+		"ran out":            {hello("10.0.0.5", "203.0.113.9", "true", "certificate has expired"), 0},
+		"inside":             {hello("10.0.0.5", "10.0.0.9", "true", unknown), 0},
+		"a visitor":          {hello("198.51.100.7", "203.0.113.9", "true", unknown), 0},
+	} {
+		z, found := NewZeekCollector("logs", ""), 0
+		for range 2 {
+			events, ok := z.file("ssl.log").read(c.line, zerolog.Nop())
+			if !ok {
+				t.Fatal(name, "not read")
+			}
+			for _, e := range events {
+				if e.Details["chain_status"] != nil {
+					if found++; e.Type != "certificate_event" || e.Details["domain"] != "api.example" {
+						t.Error(name, e)
+					}
+				}
+			}
+		}
+		if found != c.want {
+			t.Errorf("%s: %d times", name, found)
+		}
+	}
+}
+
+func TestCertificateThatIsNotValidYet(t *testing.T) {
+	now := time.Now().UTC()
+	for name, c := range map[string]struct {
+		server string
+		start  time.Time
+		want   any
+	}{
+		"tomorrow":             {"10.0.0.9", now.Add(30 * time.Hour), 2.0},
+		"a clock that is slow": {"10.0.0.9", now.Add(5 * time.Minute), nil},
+		"valid":                {"10.0.0.9", now.Add(-time.Hour), nil},
+		"ends before it":       {"10.0.0.9", now.AddDate(1, 0, 0), nil},
+		"somebody else's":      {"203.0.113.9", now.Add(30 * time.Hour), nil},
+	} {
+		events, ok := suricataEvents(t, fmt.Sprintf(`{"timestamp":%q,"event_type":"tls","src_ip":"10.0.0.5","src_port":51000,"dest_ip":%q,"dest_port":443,"proto":"TCP","tls":{"subject":"CN=nas.home","issuerdn":"CN=CA","fingerprint":"","notbefore":%q,"notafter":%q}}`,
+			now.Format(time.RFC3339), c.server, c.start.Format("2006-01-02T15:04:05"), now.AddDate(0, 6, 0).Format("2006-01-02T15:04:05")))
+		if !ok || len(events) == 0 || events[len(events)-1].Type != "certificate_event" || events[len(events)-1].Details["days_until_valid"] != c.want {
+			t.Errorf("%s: %v %v", name, ok, events)
+		}
+	}
+}
+
 // A certificate of six days always ends soon, so its whole life is given too.
 func TestCertificateLife(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)

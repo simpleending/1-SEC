@@ -52,7 +52,7 @@ def ssh(source, password, user=USER, way="password"):
 
 
 def engine():
-    return Engine({"auth_fortress": {}, "runtime_watcher": {"process_monitor": False}}, folder=WORK,
+    return Engine({"auth_fortress": {}, "runtime_watcher": {"process_monitor": False, "realtime_enabled": False}}, folder=WORK,
                   extra={"collectors": {"enabled": True, "sources": [{"type": "macos_signins"}]},
                          "archive": {"enabled": True, "dir": WORK + "/archive", "compress": False}})
 
@@ -103,7 +103,8 @@ def main():
             titles = sorted({a["title"] for a in naming(run, address)})
             check(f"{ROW} alert for {way}", any("Brute Force" in t for t in titles), f"alerts {titles}")
         held = [r for r in run.get("/api/v1/enforce/history?limit=1000").get("records") or [] if r.get("target") == GUESSER]
-        check(f"{ROW} dry run", held and all(r["status"] == "DRY_RUN" for r in held), f"actions against {GUESSER}: {[(r['action'], r['status']) for r in held]}")
+        # The guesser is an address of this Mac itself, which 1-SEC never blocks.
+        check(f"{ROW} dry run", held and {r["status"] for r in held} <= {"DRY_RUN", "SKIPPED"}, f"nothing was carried out against {GUESSER}: {[(r['action'], r['status'], r.get('details')) for r in held]}")
 
         # A person without rights writes the same text into the log, also with a program of the same name.
         with open(WORK + "/say.c", "w") as f:

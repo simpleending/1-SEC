@@ -139,7 +139,7 @@ What 1-SEC does with the records:
 | Alerts of Suricata, notices and list matches of Zeek | Shown once as "Rule Match From Another Security Tool", with the name of the tool and its rule. From MEDIUM up they give an alert |
 | Connections | Scans, calls to a server on a timer, large uploads, one computer that reaches very many others |
 | Name lookups | Tunnels, generated names, a computer that asks for 100 or more different domains that do not exist within ten minutes |
-| TLS, certificates, the name of a web server | Old TLS and weak ciphers, certificates of attack tools and of programs that read traffic, expiry (own servers only), use of AI services nobody approved |
+| TLS, certificates, the name of a web server | Old TLS and weak ciphers, certificates of attack tools and of programs that read traffic, expiry and a start date that lies ahead (own servers only), servers in the internet whose certificate no known authority signed (Zeek only), use of AI services nobody approved |
 | Kerberos, NTLM, SMB, remote desktop, SSH | Weak tickets, moves from computer to computer, wrong passwords, Windows services open to the internet |
 | Orders to controllers, from Modbus, DNP3, S7, CIP, BACnet and OPC UA | See [Industrial networks](#industrial-networks) |
 | DHCP and ARP | The [list of your devices](optional-checks.md#keep-a-list-of-your-devices-and-who-talks-to-them), if it is on |
@@ -153,6 +153,7 @@ Good to know:
 - Turn on `ja3-fingerprints` and `ja4-fingerprints` in `suricata.yaml` (both in Zeek need an add-on) if you want those fingerprints in the events and compared with your threat lists.
 - 1-SEC does not keep web addresses, because they can contain secrets. It keeps the name of the server.
 - Suricata must log DNS questions, not only answers. This is its default.
+- For certificates that no known authority signed, Zeek must load `protocols/ssl/validate-certs`. The usual `local.zeek` does. 1-SEC tells each server once in 30 days as LOW, and only when the computer went on with it. Servers inside your network are left out, because companies have their own authority. TLS 1.3 hides the certificate, so this works only for older connections. A server that forgets to send a part of its proof looks the same.
 - If 1-SEC reads the sign-ins of a server already, for example from Windows, and Zeek sees the same wrong passwords, both are counted.
 - When Zeek or Suricata runs on a server with a public address, the connections that this server makes count as coming from outside.
 - The API (`GET /api/v1/status`) shows the kinds of records that no check reads, under `records_without_a_check`.

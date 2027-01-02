@@ -305,6 +305,21 @@ func (m *Monitor) handleCertEvent(event *core.SecurityEvent) {
 			})
 	}
 
+	if early := getIntDetail(event, "days_until_valid"); early > 0 {
+		m.raiseAlert(event, core.SeverityMedium,
+			"Certificate Is Not Valid Yet",
+			fmt.Sprintf("The certificate that %s shows becomes valid only in %d day(s) (issuer: %s). Until then, visitors and programs refuse it. The clock of the computer that made it may be wrong.", certDomain, early, issuer),
+			"cert_not_yet_valid",
+			[]string{"Put the last certificate back until the new one is valid", "Check the clock of the computer that makes your certificates"})
+	}
+	if getStringDetail(event, "chain_status") != "" {
+		m.raiseAlert(event, core.SeverityLow,
+			"Certificate From An Unknown Authority",
+			fmt.Sprintf("%s went on with %s, although no known authority vouches for its certificate. This can be a private service, a server that leaves out a part of its proof, or somebody who reads the traffic. Ask who uses it and for what.", event.SourceIP, certDomain),
+			"cert_unknown_authority",
+			[]string{"Ask the user of this computer whether they know the service", "Look whether the program checks certificates at all"})
+	}
+
 	m.checkOtherName(event)
 	m.checkUnknownIssuer(event)
 	m.checkAttackTool(event)

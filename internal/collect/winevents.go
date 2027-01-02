@@ -23,14 +23,15 @@ import (
 )
 
 const (
-	securityLog   = "Security"
-	systemLog     = "System"
-	powershellLog = "Microsoft-Windows-PowerShell/Operational"
-	pwshLog       = "PowerShellCore/Operational"
-	taskLog       = "Microsoft-Windows-TaskScheduler/Operational"
-	defenderLog   = "Microsoft-Windows-Windows Defender/Operational"
-	rdpLog        = "Microsoft-Windows-TerminalServices-LocalSessionManager/Operational"
-	sysmonLog     = "Microsoft-Windows-Sysmon/Operational"
+	securityLog    = "Security"
+	systemLog      = "System"
+	powershellLog  = "Microsoft-Windows-PowerShell/Operational"
+	pwshLog        = "PowerShellCore/Operational"
+	taskLog        = "Microsoft-Windows-TaskScheduler/Operational"
+	defenderLog    = "Microsoft-Windows-Windows Defender/Operational"
+	applicationLog = "Application"
+	rdpLog         = "Microsoft-Windows-TerminalServices-LocalSessionManager/Operational"
+	sysmonLog      = "Microsoft-Windows-Sysmon/Operational"
 )
 
 // windowsSources says which records a group needs. Logs are read in this order,
@@ -58,6 +59,7 @@ var windowsSources = []struct {
 	{"sysmon", systemLog, []int{13, 109, 1074, 6006}}, // Windows shuts down, and Sysmon with it
 	{"defender", defenderLog, []int{1015, 1116, 1117, 1118, 1119, 1121, 1123, 1126, 5001, 5007, 5010, 5012, 5013}},
 	{"remote_desktop", rdpLog, []int{21, 25}},
+	{"sqlserver", applicationLog, []int{18453, 18454, 18456, 18470, 18486}},
 }
 
 const (
