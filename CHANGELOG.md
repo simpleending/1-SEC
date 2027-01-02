@@ -71,6 +71,7 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 - A policy of your own can [stop such a program and move its file away](docs/optional-checks.md#look-for-known-malicious-files). It is off by default, moves no file of the system or of a package, and can be undone while the engine runs.
 - New: [`1sec service install --full`](docs/service.md#a-linux-service-that-can-see-and-stop) gives the Linux service the rights for the kernel checks, for home folders and to see who changed a file, and to stop a program if your settings allow it. The normal service stays as it is and now says what it cannot see.
 - New: on Windows, `1sec service install --full` lets Windows [record each program start](docs/optional-checks.md#short-programs-on-windows). 1-SEC then also sees programs that end at once. The old settings are put back when you leave it.
+- A policy for known malicious files now also acts on a program that was just started. Before, it only acted on changed files.
 - Checksums in your [threat feeds](docs/optional-checks.md#match-threat-feeds) are now also compared with started programs. Such a match only tells you: nothing is stopped or moved.
 - A changed list in `known_bad_files` is used within about a minute, without a restart. A broken new list leaves the last good one in use.
 - New: [`1sec usb block`](docs/optional-checks.md#block-new-usb-storage-on-linux) keeps new USB sticks, disks and card readers from being used on Linux. What is connected stays allowed, and `1sec usb allow` ends the block.

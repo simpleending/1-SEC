@@ -396,7 +396,10 @@ func (w *Watcher) reportKnownFile(job knownFileJob, result knownbad.Result) {
 	}
 	event := *job.event
 	event.Module, event.Severity = ModuleName, severity // also for a hash that another tool reported
-	event.ObservationOnly = event.ObservationOnly || job.feed != nil
+	// The start of a program only observes, because its number can belong to
+	// another program later. Here the file and the run are proven below.
+	proven := job.own && result.Info != nil && job.feed == nil
+	event.ObservationOnly = job.feed != nil || event.ObservationOnly && !proven
 	alert := core.NewAlert(&event, title, fmt.Sprintf("%s %s: %s.%s", job.path, what, names, more))
 	alert.Type = "known_malicious_file"
 	alert.Metadata["path"], alert.Metadata["known_as"], alert.Metadata["sha256"] = job.path, names, result.SHA256
@@ -406,7 +409,7 @@ func (w *Watcher) reportKnownFile(job knownFileJob, result knownbad.Result) {
 		}
 	}
 	runtimeResponseEvidence(alert, &event)
-	if job.own && result.Info != nil && job.feed == nil {
+	if proven {
 		file := core.KnownBadFile{Path: job.path, Info: result.Info, SHA256: result.SHA256, Keep: belongsToSystem(job.path)}
 		alert.NameKnownBadFile(file)
 		if run, same := runsFrom(job.pid, result.Info); same {

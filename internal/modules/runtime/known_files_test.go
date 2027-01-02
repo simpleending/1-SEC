@@ -205,6 +205,33 @@ func TestKnownFileFromOwnSensorIsMoved(t *testing.T) {
 	t.Fatal("the file stayed")
 }
 
+// A process event only observes. The file that was read from it may still be
+// moved, but not one that another tool named.
+func TestStartedKnownFileMayBeActedOn(t *testing.T) {
+	dir := t.TempDir()
+	list, path := filepath.Join(dir, "list"), filepath.Join(dir, "program")
+	sum := fmt.Sprintf("%x", sha256.Sum256([]byte("harmless stand-in")))
+	for name, text := range map[string]string{path: "harmless stand-in", list: sum + "\n"} {
+		if err := os.WriteFile(name, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cp := makeCapturingPipeline()
+	w := New()
+	w.pipeline, w.ctx = cp.pipeline, t.Context()
+	if err := w.startKnownFiles(map[string]interface{}{"known_bad_files": map[string]interface{}{"lists": []interface{}{list}}}, false); err != nil {
+		t.Fatal(err)
+	}
+	event := core.NewSecurityEvent(ModuleName, "process_start", core.SeverityInfo, "started")
+	event.ObservationOnly = true
+	w.known.check(t.Context(), knownFileJob{event: event, path: path, open: path, own: true})
+	event.Details["hash"], event.Details["path"] = sum, path
+	w.known.askAbout(event)
+	if len(cp.alerts) != 2 || cp.alerts[0].ObservationOnly || !cp.alerts[1].ObservationOnly {
+		t.Fatalf("%+v", cp.alerts)
+	}
+}
+
 func TestFilesOfTheSystemStay(t *testing.T) {
 	for text, stays := range map[string]bool{"package cron": true, "package cron, but changed since": true, "Homebrew package jq, not signed by a maker": true,
 		"signed by Microsoft Windows": true, "signed by Software Signing": true, "signed by Example Ltd": false, "signed by Microsofty Ltd": false, "not signed": false, "": false} {
