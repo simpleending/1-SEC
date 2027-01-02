@@ -957,6 +957,7 @@ These settings sharpen the mail checks. Restart the engine after a change.
 | Name Of A Colleague On Another Address | A name from `people` comes with an address that is not theirs | MEDIUM. HIGH when it asks for money, a favour or secrecy. Once a day for each address |
 | Disguised Or Locked Program In A Message | A program with the name or the ending of a document, also inside an archive. Or a program in a locked archive whose password stands in the message | HIGH or CRITICAL |
 | Attachment That Needs A Look | A file of a mail that the engine read itself holds something that can do harm, see below | MEDIUM. HIGH when the sender check failed or the message asks to switch on macros, LOW from confirmed senders who wrote before |
+| Short Link That Hides Its Target | A short link, such as one of `bit.ly`, hides where it leads, and the message has another sign: the sender check failed, or a sender who never wrote before asks for money, a password or a code | MEDIUM, once a day for each sender's domain |
 | Message With Phishing Signs | Several typical words, or a failed sender check | MEDIUM. HIGH when the sender check failed, LOW for your own office and proven newsletters |
 
 The engine also learns names from confirmed mail of your own domain that it saw on three days. Two people can share such a name, so these alerts are one level lower. An address that wrote on three earlier days without asking for anything stays quiet. So do ticket systems and calendars that write in a colleague's name, when your server confirmed them.
@@ -978,6 +979,28 @@ The command says what lets others write mail in your name, and which look-alike 
 - `--report FILE` sums up the DMARC reports that receivers send you (XML, GZ, ZIP, or a folder of them). It shows which servers wrote in your name without a proof, and asks nobody. One run reads up to 1,000 files with 200,000 records and 200 MB of unpacked text, and says what it left out.
 - **Not checked:** the web page with the MTA-STS rule, mail servers themselves, and who owns a name.
 - **Exit code:** 1 when a record is weak, or when DNS gave no answer about SPF or DMARC. An answer that did not come is `UNKNOWN`, never good.
+
+#### Let the engine look once a day
+
+```yaml
+modules:
+  deepfake_shield:
+    settings:
+      mail:
+        watch_domains: [company.example]   # at most 5; off when it is missing
+```
+
+The engine then asks the same questions once a day, one after the other, and tells you only what changed. The first look only learns, and the log says how many look-alike names it found.
+
+| Alert | When | Level |
+|---|---|---|
+| New Look-alike Of Your Domain | A look-alike name that had no mail server before can receive mail now | MEDIUM, one alert for all new names |
+| A Mail Record Of Your Domain Became Weaker | SPF, DMARC or MTA-STS protects less than at the last look, for example `p=reject` became `p=none`. 1-SEC asks a second time after two minutes | HIGH when forged mail gets through now, else MEDIUM |
+
+- **An answer that does not come** is no change. A name that DNS never answered for before is not called new, because it may be old.
+- **Honest owners:** put a name that is yours or a partner's into `trusted_domains` or `own_domains`. Then nobody asks about it.
+- **Privacy:** your DNS server sees about 500 questions a day for each domain. Nobody else is asked.
+- The last answers are kept in `mail/watched-domains.json` in the data folder. They hold only names and levels.
 
 ### See who got certificates for your domain
 

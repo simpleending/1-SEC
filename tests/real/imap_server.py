@@ -1,4 +1,5 @@
-"""Reads new mail from a mailbox on a real Dovecot server, over TLS.
+"""Reads new mail from a mailbox on a real Dovecot server, over TLS, and moves
+surely forged mail to a folder when the settings allow it.
 
 Python's own IMAP client puts the messages into the mailbox and looks at it
 afterwards. All names end in .test, and nothing leaves the machine.
@@ -12,6 +13,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import ssl
 import subprocess
 import sys
@@ -20,7 +22,7 @@ import time
 import zipfile
 from email.message import EmailMessage
 
-from lib import Engine, check, free_port, run_row, sh, wait
+from lib import BIN, Engine, check, free_port, run_row, sh, wait
 
 if os.environ.get("GITHUB_ACTIONS") != "true" or getpass.getuser() != "runner":
     sys.exit("This test starts a mail server. It runs only on a throwaway GitHub machine.")
@@ -31,15 +33,22 @@ USER, PASSWORD, SERVER = "archive@harborline.test", 'horse "battery" \\ staple',
 SECRET = "zebra7481"  # stands in every subject and text, and nowhere else
 CERT, KEY = str(WORK / "cert.pem"), str(WORK / "key.pem")
 PORT = free_port()
+CONFIG = WORK / "dovecot.conf"
+ASIDE = "1-SEC suspicious"
 
 
-def start_dovecot():
+def start_dovecot(offers=""):
+    """offers is what the server says that it can do; empty for everything it can."""
     WORK.chmod(0o755)
+    (WORK / "offers").write_text(f"imap_capability = {offers}\n" if offers else "")
+    if CONFIG.exists():
+        log = open(WORK / "start.log", "ab")
+        return subprocess.Popen(["sudo", "dovecot", "-F", "-c", str(CONFIG)], stdout=log, stderr=log)
     sh("openssl", "req", "-x509", "-nodes", "-newkey", "rsa:2048", "-keyout", KEY, "-out", CERT, "-days", "2", "-subj", "/CN=localhost",
        "-addext", "subjectAltName=DNS:localhost")
     (WORK / "users").write_text(f"{USER}:{{PLAIN}}{PASSWORD}::::::\n")
     me, group = getpass.getuser(), grp.getgrgid(os.getgid()).gr_name
-    (WORK / "dovecot.conf").write_text(f"""
+    CONFIG.write_text(f"""
 protocols = imap
 base_dir = {WORK}/run
 log_path = {WORK}/dovecot.log
@@ -57,6 +66,7 @@ userdb {{
   driver = static
   args = uid={me} gid={group} home={WORK}/home
 }}
+!include {WORK}/offers
 namespace inbox {{
   inbox = yes
   separator = /
@@ -72,8 +82,7 @@ service imap-login {{
   }}
 }}
 """)
-    log = open(WORK / "start.log", "ab")
-    return subprocess.Popen(["sudo", "dovecot", "-F", "-c", str(WORK / "dovecot.conf")], stdout=log, stderr=log)
+    return start_dovecot(offers)
 
 
 def client():
@@ -108,6 +117,116 @@ def put(box, folder, *messages):
         answer, text = box.append(folder, None, None, raw)
         if answer != "OK":
             raise RuntimeError(f"Dovecot did not take the message: {text}")
+
+
+def held(folder):
+    """Every message of a folder: its bytes, and whether somebody read it."""
+    box = client()
+    answer, _ = box.select(f'"{folder}"', readonly=True)
+    out = {}
+    if answer == "OK" and box.search(None, "ALL")[1][0]:
+        for part in box.fetch("1:*", "(FLAGS BODY.PEEK[])")[1]:
+            if isinstance(part, tuple):
+                out[part[1].replace(b"\r\n", b"\n")] = b"\\Seen" in part[0]
+    box.logout()
+    return out
+
+
+def moving(server):
+    """Surely forged mail leaves the mailbox, nothing else does."""
+    box = client()
+    box.create("Staff")
+    strict = lambda who, name: mail(f"{who} <{who.split()[0].lower()}@harborline.test>", name, result="fail (p=reject dis=none)")
+    program = lambda name: mail("Li Wei <li@stranger.test>", name, "invoice.pdf.exe")
+    honest = [mail("Li Wei <li@partner.test>", f"good-{i}") for i in range(4)] + [
+        mail("Tom Reed <tom@harborline.test>", "own"), mail("Eva Lind <eva@harborline.test>", "weak-rule", result="fail"),
+        mail("News <news@partner.test>", "with-archive", "price-list.pdf")]
+    plain = lambda *list: {m.replace(b"\r\n", b"\n"): False for m in list}
+    rule = {"deepfake_shield": {"enabled": True, "min_severity": "HIGH", "actions": [{"action": "move_mail", "min_severity": "HIGH"}]}}
+
+    def engine(name, dry=False):
+        folder = WORK / name
+        folder.mkdir()
+        return Engine({"deepfake_shield": {"mail": {"servers": [SERVER], "own_domains": ["harborline.test"]}}}, {
+            "enforcement": {"enabled": True, "dry_run": dry, "policies": rule},
+            "collectors": {"enabled": True, "state_dir": str(folder / "state"), "sources": [
+                {"type": "imap", "move": True, "log_path": f"imaps://{USER.replace('@', '%40')}@localhost:{PORT}/Staff"}]}}, folder=str(folder))
+
+    def done(e):
+        return [r for r in e.get("/api/v1/enforce/history?limit=1000").get("records") or [] if r["action"] == "move_mail"]
+
+    def ready(e):
+        if not wait(lambda: list((pathlib.Path(e.folder) / "state").glob("imap-*.json")), 60):
+            raise RuntimeError("the engine did not open the mailbox: " + e.tail())
+        time.sleep(3)
+
+    with engine("dry", dry=True) as e:
+        ready(e)
+        first = [strict("Tom Reed", "dry-1"), program("dry-2")]
+        put(box, "Staff", *first)
+        wait(lambda: len(done(e)) >= 2, 100, 1)
+        check(ROW, [r["status"] for r in done(e)] == ["DRY_RUN"] * 2 and held("Staff") == plain(*first) and not held(ASIDE),
+              f"dry_run only says what it would move: {done(e)}")
+
+    with engine("move") as e:
+        ready(e)
+        bad = [strict("Ann Hill", "bad-1"), program("bad-2"), strict("Bob Stone", "bad-3")]
+        put(box, "Staff", honest[0], bad[0], *honest[1:4], bad[1], *honest[4:], bad[2])
+        check(ROW, wait(lambda: len(held(ASIDE)) == 3, 100, 1) and held(ASIDE) == plain(*bad),
+              f"three forged mails are in the folder {ASIDE!r}, complete and unread: {len(held(ASIDE))}, {done(e)}")
+        time.sleep(65)
+        check(ROW, held("Staff") == plain(*first, *honest), f"the {len(honest)} other mails and the 2 old ones stayed, byte for byte and unread: {len(held('Staff'))}")
+        names = [re.search(r"mail-[0-9a-f]{10}", r["details"])[0] for r in done(e) if r["status"] == "SUCCESS"]
+        check(ROW, len(set(names)) == 3, f"each move has a name: {names}")
+
+        undo = lambda name: sh(BIN, "enforce", "undo", name, "--config", e.path, check_exit=False, env=e.env(), cwd=e.folder)
+        tries = len(done(e))
+        for name in sorted(set(names)):
+            answer = undo(name)
+            if answer.returncode:
+                print(answer.stdout + answer.stderr, flush=True)
+        check(ROW, held("Staff") == plain(*first, *honest, *bad) and not held(ASIDE), "1sec enforce undo put all three back, complete and unread")
+        again, strange = undo(names[0]), undo("mail-0123456789")
+        check(ROW, again.returncode != 0 and "already put back" in again.stdout + again.stderr and strange.returncode != 0, f"a second undo and a wrong name say so: {(again.stdout + again.stderr)[-200:]}")
+        time.sleep(130)
+        check(ROW, held("Staff") == plain(*first, *honest, *bad) and len(done(e)) == tries, "a mail that came back is not moved again")
+        told = json.dumps(e.get("/api/v1/alerts?limit=10000")) + json.dumps(done(e)) + e.tail(100000)
+        check(ROW, SECRET not in told and "battery" not in told, "alerts, history and log show no subject, no text and no password")
+    box.logout()
+
+    def restart(server, offers):
+        sh("sudo", "kill", str(server.pid))
+        server.wait(20)
+        server = start_dovecot(offers)
+        if not wait(reachable, 30, 0.5):
+            raise RuntimeError("Dovecot does not come back: " + (WORK / "start.log").read_text()[-800:])
+        box = client()
+        said = box.capability()[1][0].decode().split()
+        check(ROW, "MOVE" not in said and ("UIDPLUS" in said) == ("UIDPLUS" in offers), f"Dovecot offers only {said}")
+        return server, box
+
+    before = held("Staff")
+    server, box = restart(server, "IMAP4rev1 UIDPLUS LITERAL+")
+    with engine("copy") as e:
+        ready(e)
+        late, fine = strict("Ida Holm", "late"), mail("Li Wei <li@partner.test>", "late-good")
+        box.select("Staff")
+        box.store("1", "+FLAGS", "(\\Deleted)")  # somebody else's mark must not take effect
+        put(box, "Staff", late, fine)
+        check(ROW, wait(lambda: held(ASIDE) == plain(late), 100, 1), f"a server without MOVE: copied, checked and taken out: {done(e)}")
+        check(ROW, wait(lambda: held("Staff") == {**before, **plain(fine)}, 20, 1), f"nothing else left the mailbox, not even a mail that somebody marked for deletion: {len(held('Staff'))}")
+        box.store("1", "-FLAGS", "(\\Deleted)")
+    box.logout()
+    before = held("Staff")
+    server, box = restart(server, "IMAP4rev1 LITERAL+")
+    with engine("neither") as e:
+        ready(e)
+        last = strict("Max Berg", "last")
+        put(box, "Staff", last)
+        tried = wait(lambda: done(e), 100, 1)
+        check(ROW, tried and tried[0]["status"] == "FAILED" and held("Staff") == {**before, **plain(last)}, f"a server with neither: the mail stays and the history says why: {tried}")
+    box.logout()
+    return server
 
 
 def body():
@@ -156,6 +275,9 @@ def body():
             check(ROW, len(fresh) == 1 and len(again) <= 1, f"{len(fresh)} alert about the new message, {len(again)} about the old one")
         answer, seen = box.status("Archive", "(MESSAGES UNSEEN)")
         check(ROW, b"MESSAGES 5" in seen[0] and b"UNSEEN 5" in seen[0], f"every message is still there and unread: {seen[0].decode()}")
+
+        server = moving(server)
+        box = client()
 
         os.environ["SSL_CERT_FILE"] = "/dev/null"
         before = sh("sudo", "cat", str(WORK / "dovecot.log")).stdout.count("imap-login: Login:")

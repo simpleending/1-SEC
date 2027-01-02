@@ -208,6 +208,9 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 - Mail: one crafted message or a very large record can no longer stop the messages behind it, large DMARC reports need little memory, and slow attachments have a fixed limit. Records that are too large for the engine are shortened, marked and counted for every source.
 - New: the optional source [`mail`](docs/connect-your-systems.md#read-mail-from-a-folder) follows a Maildir or a folder of `.eml` files. Deepfake Shield reports your own domain used without proof, look-alike names and links, a colleague's name on another address, risky attachments and media marked as made by AI.
 - New: the source `imap` reads new mail [from a mailbox on a mail server](docs/connect-your-systems.md#read-mail-from-a-mailbox), for mail that is with a provider. It changes nothing in the mailbox.
+- New: 1-SEC can [move surely forged mail](docs/connect-your-systems.md#move-forged-mail-out-of-the-inbox) from the inbox to the folder `1-SEC suspicious` over IMAP (`move: true` and the action `move_mail`). Off by default, at most 20 an hour, and `1sec enforce undo` puts a message back.
+- New: with `mail.watch_domains`, 1-SEC [looks once a day](docs/optional-checks.md#let-the-engine-look-once-a-day) for new look-alike names of your domain that can receive mail, and for SPF, DMARC and MTA-STS records that became weaker. Off by default.
+- New: a short link in a mail gives an alert only together with another sign, such as a failed sender check. 1-SEC never opens the link.
 - The alert "AI-Generated Phishing Detected" is now called "Message With Phishing Signs". It is Medium from words alone, High when the sender check failed, and never Critical. Its type `ai_phishing` is unchanged.
 
 ### Alerts, incidents and daily use

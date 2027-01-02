@@ -136,7 +136,7 @@ func (s *Shield) checkSenderName(event *core.SecurityEvent, domain, text string)
 	if domain != "" {
 		switch found := s.resembles(domain, known); {
 		case found.sure && slices.Contains(known, found.real):
-			s.raiseAlert(event, core.SeverityHigh, "Domain Spoofing Detected",
+			s.raiseFraud(event, slices.ContainsFunc(s.mail.own, func(d string) bool { return belongsTo(found.real, d) || belongsTo(d, found.real) }), core.SeverityHigh, "Domain Spoofing Detected",
 				fmt.Sprintf("The sender's domain %q differs from %q by a letter or two. Somebody registered it to be taken for the real one. Answer to the address that you already have. MITRE ATT&CK T1583.001, T1684.001.", domain, found.real),
 				"domain_spoof")
 			return
@@ -221,14 +221,14 @@ func (s *Shield) checkOwnDomain(event *core.SecurityEvent, headers, text string)
 	if wants || r.strict && r.arc != "pass" {
 		severity = core.SeverityHigh
 	}
-	if !s.firstToday("own "+severity.String(), o.domain+" "+source) {
+	if !s.firstToday("own "+severity.String(), o.domain+" "+source) && !s.anotherToMove(event, severity) {
 		return
 	}
 	from := ""
 	if source != "" {
 		from = fmt.Sprintf(" It came from %q.", source)
 	}
-	s.raiseAlert(event, severity, "Your Own Domain Was Used Without Proof",
+	s.raiseFraud(event, true, severity, "Your Own Domain Was Used Without Proof",
 		fmt.Sprintf("A message says that it comes from %s, but your mail server could not confirm that %q sent it.%s %s Either somebody forged the address, or a service that sends mail for you is not set up yet. Ask the person, and do not follow the request before that. More messages from this source are not reported today. MITRE ATT&CK T1684.001, T1684.002.", shownSender(event), o.domain, from, rule),
 		"own_domain_forged")
 }
@@ -252,6 +252,24 @@ func provenList(headers string, r checkResults) string {
 		}
 	}
 	return ""
+}
+
+// anotherToMove lets a later mail of the same campaign raise an alert too when
+// it can be put aside, because only an alert can do that. Twenty in an hour are
+// moved at most, so more alerts would help nobody.
+func (s *Shield) anotherToMove(event *core.SecurityEvent, severity core.Severity) bool {
+	if severity < core.SeverityHigh || !core.CanMoveMail(event) {
+		return false
+	}
+	s.toldMu.Lock()
+	defer s.toldMu.Unlock()
+	now := time.Now()
+	s.moved = slices.DeleteFunc(s.moved, func(at time.Time) bool { return now.Sub(at) >= time.Hour })
+	if len(s.moved) >= 20 {
+		return false
+	}
+	s.moved = append(s.moved, now)
+	return true
 }
 
 // firstToday is true once a day for each subject, so that one campaign or one

@@ -74,6 +74,7 @@ type SecurityEvent struct {
 	entities          []entity               // taken from the triggering event; never serialized
 	names             []nameField            // names from that event, for the text of the alert
 	providerAccount   *providerAccount       // the same, for actions at a sign-in service
+	mail              *MailPlace             // the same, for a mail that may be moved
 	subject           *AlertSubject          // the same
 	ID                string                 `json:"id"`
 	Timestamp         time.Time              `json:"timestamp"`
@@ -102,6 +103,7 @@ func (e *SecurityEvent) UnmarshalJSON(data []byte) error {
 	decoded.entities = nil
 	decoded.names = nil
 	decoded.providerAccount = nil
+	decoded.mail = nil
 	decoded.subject = nil
 	decoded.correlationTenant = ""
 	if err := json.Unmarshal(data, &decoded); err != nil {

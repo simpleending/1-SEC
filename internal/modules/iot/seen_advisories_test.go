@@ -26,7 +26,7 @@ func TestSeenDevicesAreComparedWithAdvisories(t *testing.T) {
 	look(0, "nothing seen")
 
 	tell := func(ip, vendor, model, version string) {
-		send(t, s, event("device_activity", ip, "", "vendor", vendor, "model", model, "firmware_version", version))
+		send(t, s, event("device_activity", ip, "", "vendor", vendor, "model", model, "firmware_version", version, "reported_by", "zeek"))
 	}
 	tell("10.0.0.1", "Acme", "PLC 9", "1.0")
 	tell("10.0.0.2", "Acme", "PLC 9", "1.1")
@@ -92,7 +92,7 @@ func TestManyNewNamesDoNotReadTheFolderEachTime(t *testing.T) {
 	s, _ := startIn(t, t.TempDir(), map[string]any{"device_list": true, "csaf_advisories": advisories})
 	now := time.Now().Add(time.Hour)
 	say := func(version string) {
-		send(t, s, event("device_activity", "10.0.0.1", "", "vendor", "Acme", "model", "PLC 9", "firmware_version", version))
+		send(t, s, event("device_activity", "10.0.0.1", "", "vendor", "Acme", "model", "PLC 9", "firmware_version", version, "reported_by", "zeek"))
 	}
 	say("1")
 	s.lookAtSeenDevices(now)
@@ -113,7 +113,7 @@ func TestInventoryWinsOverWhatADeviceSays(t *testing.T) {
 	saveFile(t, advisories, "a.json", advisory("ACME-1", "final", acmeTree, `[{"cve":"CVE-2026-0001","product_status":{"known_affected":["P10"]}}]`))
 	saveFile(t, dir, "devices.json", `{"devices":[{"id":"plc-1","ip":"10.0.0.1","vendor":"Acme","model":"PLC 9","firmware_version":"1.1"}]}`)
 	s, cp := startIn(t, t.TempDir(), map[string]any{"device_list": true, "csaf_advisories": advisories, "device_inventory": filepath.Join(dir, "devices.json")})
-	send(t, s, event("device_activity", "10.0.0.1", "", "vendor", "Acme", "model", "PLC 9", "firmware_version", "1.0"))
+	send(t, s, event("device_activity", "10.0.0.1", "", "vendor", "Acme", "model", "PLC 9", "firmware_version", "1.0", "reported_by", "zeek"))
 	s.lookAtSeenDevices(time.Now().Add(time.Hour))
 	if got := cp.ofType("device_advisory_match"); len(got) != 0 || rows(t, s)["10.0.0.1"].Advice != nil {
 		t.Errorf("a device of the inventory was judged twice: %+v", got)

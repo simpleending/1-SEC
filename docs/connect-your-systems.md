@@ -409,12 +409,38 @@ collectors:
 The address holds the user, the server and the mailbox. Write `%40` for the `@` in the user name. Put the password into the environment variable `IMAP_PASSWORD`. The settings of `deepfake_shield` are the same as [for a folder](#read-mail-from-a-folder).
 
 - **Which mailbox:** one for each source, without its subfolders. All sources share the one password. The best choice is an archive mailbox that gets a copy of all incoming mail. Tell the staff if you do this, because the law may ask for it.
-- **Only reading:** the mailbox is opened for reading. Messages stay unread and where they are. 1-SEC cannot delete a message or move it to quarantine.
+- **Only reading:** the mailbox is opened for reading. Messages stay unread and where they are, unless you allow 1-SEC to [move forged mail](#move-forged-mail-out-of-the-inbox).
 - **Google Workspace and Gmail:** use `imap.gmail.com` and an app password.
 - **Exchange Online:** use `outlook.office365.com` and no `IMAP_PASSWORD`. Register an app in Entra ID with the application permission `IMAP.AccessAsApp`, give its service principal access to this one mailbox, and set `ENTRA_TENANT`, `ENTRA_CLIENT_ID` and `ENTRA_CLIENT_SECRET`. We could not test this with a real tenant yet.
 - **Encryption:** `imaps://` checks the certificate of the server. Plain `imap://` works only for a server on the same computer.
 - **Start:** mail that is already in the mailbox is not read. Messages that come while the engine is off are read later. If the server gives all its messages new numbers, for example after a restore, the messages since the last look are missed and the log says so.
 - **Wrong password:** 1-SEC waits longer after each refusal, up to one hour, so that it does not lock the account.
+
+#### Move forged mail out of the inbox
+
+1-SEC can put a surely forged message into the folder `1-SEC suspicious` of the same mailbox. This is off by default. It needs both parts below:
+
+```yaml
+collectors:
+  sources:
+    - {type: imap, move: true, log_path: "imaps://anna%40company.example@mail.company.example/INBOX"}
+enforcement:
+  enabled: true
+  dry_run: true          # set it to false when the history shows only what you would move too
+  policies:
+    deepfake_shield:
+      enabled: true
+      min_severity: HIGH
+      actions:
+        - {action: move_mail, min_severity: HIGH}
+```
+
+- **Which mail:** only three kinds, each with a HIGH or CRITICAL alert. A message in your own name that your server refused or should refuse, a sender whose domain looks almost like one of yours (`own_domains`), and a program that is disguised as a document or comes from a stranger. Words alone, a new sender or a short link never move a message.
+- **Nothing is lost:** the message stays in the mailbox, complete and unread. A server without the command `MOVE` gets a copy first, and the original goes only after the copy was checked. If a server offers neither a move nor the removal of one single message, nothing is moved and the history says why.
+- **Undo:** `1sec enforce undo mail-1a2b3c4d5e`. The name stands in `1sec enforce history`. A message that came back is not moved again.
+- **Limit:** 20 messages an hour for each mailbox. After that, they stay and you only get the alerts.
+- **Delay:** 1-SEC looks once a minute, so a person can open a message before it moves. It is no replacement for the filter of your mail server.
+- **What we tried:** Dovecot, with and without `MOVE`. Gmail, Exchange Online and other providers were not tried with a real account. With Gmail, a folder is a label, so the message can still stand under "All mail".
 
 ### Firewall and network logs
 

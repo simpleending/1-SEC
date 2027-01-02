@@ -197,6 +197,7 @@ func NewResponseEngine(logger zerolog.Logger, bus *EventBus, pipeline *AlertPipe
 			re.executors[action] = &IdentityExecutor{action, guard}
 		}
 	}
+	re.executors[ActionMoveMail] = &MoveMailExecutor{}
 	re.loadChains()
 	if cfg.Audit.Enabled {
 		var audit *AuditService
@@ -599,6 +600,10 @@ func (re *ResponseEngine) handleAlert(alert *Alert) {
 			re.startChain(func() { re.runAction(ctx, executor, alert, rule, target, cooldownKey, policy.Cooldown) }, alert, rule, target)
 			continue
 		}
+		if rule.Action == ActionMoveMail { // a slow mail server must not hold up other alerts
+			re.startMove(func() { re.runAction(ctx, executor, alert, rule, target, cooldownKey, policy.Cooldown) })
+			continue
+		}
 		re.runAction(ctx, executor, alert, rule, target, cooldownKey, policy.Cooldown)
 	}
 }
@@ -685,6 +690,9 @@ func responseActionAllowed(alert *Alert, action ActionType) bool {
 	if isIdentityAction(action) {
 		return identityActionAllowed(alert)
 	}
+	if action == ActionMoveMail {
+		return mailMoveAllowed(alert)
+	}
 	if !sensorResponseAllowed(alert, action) {
 		return false
 	}
@@ -728,6 +736,11 @@ func (re *ResponseEngine) resolveTarget(alert *Alert, rule ResponseRule) string 
 	case ActionEndSessions, ActionSuspendUser, ActionRequireNewPassword:
 		if alert.providerAccount != nil {
 			return alert.providerAccount.label()
+		}
+		return alert.ID
+	case ActionMoveMail:
+		if alert.mail != nil {
+			return alert.mail.label()
 		}
 		return alert.ID
 	case ActionDisableUser:

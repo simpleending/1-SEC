@@ -88,7 +88,7 @@ func cmdEnforceUsage() {
   policies            List all configured response policies
   history             Show response action execution history
   block   <address>   Block one address or an IPv4 range such as 203.0.113.0/24
-  undo    <address>   Remove the block of one address or range
+  undo    <target>    Remove the block of an address or range, or put a moved mail back
   enable  <module>    Enable enforcement for a specific module
   disable <module>    Disable enforcement for a specific module
   dry-run [on|off]    Toggle global dry-run mode

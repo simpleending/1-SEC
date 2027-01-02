@@ -504,7 +504,7 @@ func (s *Shield) checkFiles(event *core.SecurityEvent, text string) bool {
 	if more > 1 {
 		why += fmt.Sprintf(" %d files of this message need a look.", more)
 	}
-	s.raiseAlert(event, severity, title,
+	s.raiseFraud(event, kind == "disguised_attachment" && (what == fileDisguised || !known), severity, title,
 		fmt.Sprintf("The file %q in a message from %s %s.%s Do not open it before the sender confirmed it in another way. MITRE ATT&CK T1566.001, T1204.002.",
 			core.PlainText(name, 100), shownSender(event), fileWords[what], why),
 		kind)

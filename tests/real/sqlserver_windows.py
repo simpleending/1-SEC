@@ -16,7 +16,7 @@ from harness import Engine, check, fetch, main, note, sh
 
 ROW = "COLLECT-sqlserver"
 URL = "https://download.microsoft.com/download/3/8/d/38de7036-2433-4207-8eae-06e247e17b25/SQLEXPR_x64_ENU.exe"
-SHA256 = "317a002d63a4a0282d9482df0db15bf101db621ca66f4ac233eddd2b4c396c91"
+SHA256 = "2e61c8bbde6021f9026c54ad9db4bbb1227e68761d4c00a6a50a2c70fe7afe05"
 PASSWORD = "Aa1" + secrets.token_hex(12)
 GUESSES = 12  # the documented max_failures_per_minute is 10
 

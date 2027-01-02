@@ -171,6 +171,17 @@ def mails(ai_picture):
                       signer="bank.test"), None, "passed"),
         ("invoice", dict(sender="Li Wei <li@partner.test>", subject="Invoice 4711", text="Attached is the invoice for December. Thank you.", signer="partner.test",
                          files=[("invoice-4711.pdf", "application/pdf", b"%PDF-1.7\n%%EOF")]), None, "passed"),
+        # Newsletters use short links every day. Nobody may hear of them.
+        *[(f"short link, {name}", dict(sender=f"{name} <{box}>", subject=subject, text=text, signer=box.split("@")[1],
+                                       headers={"List-Unsubscribe": "<https://www.partner.test/out>", "Precedence": "bulk"}), None, "passed")
+          for name, box, subject, text in (
+              ("offers", "offers@partner.test", "Offers", "Sign in and save ten percent: https://bit.ly/4abcD1"),
+              ("payments", "service@bank.test", "New in the app", "Payments are faster now. Read more: https://tinyurl.com/4abcd2"),
+              ("tickets", "news@tickets.test", "Release notes", "Passwords can be longer now: https://t.ly/4abc3"),
+              ("travel", "travel@partner.test", "Summer", "The new catalogue: https://cutt.ly/4abcD4"),
+              ("refunds", "shop@partner.test", "Your rights", "How a refund works: https://rebrand.ly/4abcD5"))],
+        ("short link and a password", dict(sender="Li Wei <desk@stranger.test>", subject="Mailbox", text="Your mailbox is full. Verify your password today: https://bit.ly/4abcD6",
+                                           source=OTHER, signer="stranger.test"), {"short_link"}, "passed"),
         ("plain archive", dict(sender="Li Wei <li@partner.test>", subject="Notes", text="The notes are attached.", signer="partner.test",
                                files=[("notes.zip", "application/zip", zips["notes.zip"])]), None, "passed"),
 
@@ -344,6 +355,8 @@ def domain_part():
     code, r = one_sec("check", "domain", "stranger.test", "--dns-server", "127.0.0.1:5353", "--no-look-alikes", "--json")
     check(ROW, code == 1 and any(f["about"] == "DMARC" and f["level"] == "weak" for f in r["findings"]), f"p=none is weak: {r['findings']}")
 
+    watched()
+
     script = "import dnstwist, json; f = dnstwist.Fuzzer('harborline.com'); f.generate(); print(json.dumps([[d['fuzzer'], d['domain']] for d in f.domains]))"
     done = sh("sudo", "unshare", "--net", "/usr/bin/python3", "-c", script)
     theirs = {}
@@ -379,6 +392,56 @@ def domain_part():
             check(ROW, sum(hits) >= 0.9 * len(hits), text)
         else:
             print("NOTE " + text, flush=True)
+
+
+def name_server(*more, without=""):
+    """The server of this computer with other records."""
+    lines = [x for x in (WORK / "dns.conf").read_text().splitlines() if not without or without not in x] + list(more)
+    (WORK / "dns-now.conf").write_text("\n".join(lines) + "\n")
+    sh("sudo", "kill", (WORK / "dns1.pid").read_text().strip())
+    wait(lambda: sh("dig", "+time=1", "+tries=1", "@127.0.0.1", "harborline.test", check_exit=False).returncode, 10, 0.2)
+    sh("sudo", "dnsmasq", "-C", str(WORK / "dns-now.conf"), "--port=53", "--server=127.0.0.53", f"--pid-file={WORK}/dns1.pid")
+
+
+def watched():
+    """A day between two looks is the one thing that nobody can wait for here, so
+    the time of the last look is moved back in the saved file."""
+    folder = WORK / "watch"
+    folder.mkdir()
+    engine = Engine({"deepfake_shield": {"mail": {"watch_domains": ["harborline.test"]}}}, folder=str(folder))
+    path = pathlib.Path(engine.config["bus"]["data_dir"]) / "mail" / "watched-domains.json"
+
+    def told():
+        return [(a["type"], a["severity"]) for a in engine.alerts("deepfake_shield")]
+
+    def looked():
+        try:
+            return json.loads(path.read_text())["harborline.test"]["looked"]
+        except (OSError, ValueError, KeyError):
+            return ""
+
+    def a_day_later():
+        known = json.loads(path.read_text())
+        known["harborline.test"]["looked"] = "2026-01-01T00:00:00Z"
+        path.write_text(json.dumps(known))
+
+    with engine:
+        check(ROW, wait(looked, 400, 2) and not told(), f"the first look at harborline.test learns and says nothing: {told()}")
+    known = json.loads(path.read_text())["harborline.test"]
+    check(ROW, known["strength"].get("DMARC") == 3 and "harbor1ine.test" in known["free"] and "harborl1ne.test" not in known["free"],
+          f"it knows the records {known['strength']} and {len(known['free'])} free names")
+    a_day_later()
+    with engine:
+        check(ROW, wait(lambda: looked() > "2026-02", 400, 2) and not told(), f"a day later nothing changed: {told()}")
+    a_day_later()
+    name_server("mx-host=harbor1ine.test,mx.harbor1ine.test,10", without="_dmarc.harborline.test")
+    with engine:
+        want = {("look_alike_registered", "MEDIUM"), ("mail_record_weaker", "HIGH")}
+        wait(lambda: set(told()) >= want, 600, 2)
+        texts = " ".join(a["description"] for a in engine.alerts("deepfake_shield"))
+        check(ROW, sorted(told()) == sorted(want) and "harbor1ine.test" in texts and "harborl1ne.test" not in texts,
+              f"somebody registered a name with a mail server and the DMARC record is gone: {told()} {texts[:300]}")
+    name_server()
 
 
 def main():

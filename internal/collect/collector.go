@@ -133,7 +133,8 @@ func (m *Manager) StartAll(ctx context.Context, cfg core.CollectorsConfig, bus *
 			c = mail
 		case "imap":
 			mailbox := NewIMAPCollector(cc.LogPath, cc.Tag)
-			mailbox.useCheckpointDir(cfg.StateDir)
+			mailbox.useCheckpointDir(cmp.Or(cc.CheckpointDir, cfg.StateDir))
+			mailbox.mayMove = cc.Move
 			c = mailbox
 		case "suricata":
 			c = NewSuricataCollector(cc.LogPath, cc.Tag)

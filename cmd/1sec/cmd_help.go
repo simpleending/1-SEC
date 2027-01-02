@@ -870,7 +870,7 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("  %-20s  %s\n", "policies", "List all configured response policies")
 		printHelp("  %-20s  %s\n", "history", "Show response action execution history")
 		printHelp("  %-20s  %s\n", "block <address>", "Block one address or an IPv4 range such as 203.0.113.0/24")
-		printHelp("  %-20s  %s\n", "undo <address>", "Remove the block of one address or range")
+		printHelp("  %-20s  %s\n", "undo <target>", "Remove the block of an address or range, or put a moved mail back")
 		printHelp("  %-20s  %s\n", "enable <module>", "Enable enforcement for a specific module")
 		printHelp("  %-20s  %s\n", "disable <module>", "Disable enforcement for a specific module")
 		printHelp("  %-20s  %s\n", "dry-run [on|off]", "Toggle global dry-run mode")

@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
@@ -25,7 +26,8 @@ import (
 )
 
 // IMAPCollector reads the new messages of one mailbox on a mail server. It opens
-// the mailbox for reading only, so no message is changed or marked as read.
+// the mailbox for reading only, so no message is changed or marked as read. With
+// move: true the action move_mail can put a message aside; see imap_move.go.
 //
 // Config:
 //
@@ -44,6 +46,7 @@ type IMAPCollector struct {
 	address, mailbox  string
 	user, password    string
 	microsoft         *EntraCollector // gets the tokens for Exchange Online
+	tokens            sync.Mutex      // the reader and a move can sign in at the same time
 	encrypted         bool
 	tls               *tls.Config // tests only
 	stateFile         string
@@ -54,6 +57,9 @@ type IMAPCollector struct {
 	notBefore         time.Time
 	now               func() time.Time
 	patience, perMail time.Duration
+
+	mayMove bool
+	moves   movedMails
 }
 
 type imapState struct {
@@ -126,12 +132,19 @@ func (c *IMAPCollector) prepare() error {
 	if c.state.Version != 0 && c.state.Version != imapVersion {
 		return errors.New("the imap checkpoint comes from another version of 1-SEC; move it away to start again")
 	}
+	if c.mayMove {
+		return c.openMoves()
+	}
 	return nil
 }
 
 func (c *IMAPCollector) Start(ctx context.Context, bus *core.EventBus, logger zerolog.Logger) error {
 	if err := c.prepare(); err != nil {
 		return err
+	}
+	if c.mayMove {
+		core.RegisterMailMover(c.moves.name, c)
+		context.AfterFunc(ctx, func() { core.RegisterMailMover(c.moves.name, nil) })
 	}
 	c.pollLoop.start(ctx, func(ctx context.Context) string { return c.poll(ctx, bus.PublishEvent, logger) })
 	return nil
@@ -243,13 +256,16 @@ func (c *IMAPCollector) look(ctx context.Context, publish func(*core.SecurityEve
 			c.save(logger)
 			return "", fmt.Errorf("reading a message: %w", err)
 		}
-		if raw != nil { // nil: moved or deleted in the meantime
+		if raw != nil && !c.movedBefore(raw) { // nil: moved or deleted in the meantime
 			m, err := mailfile.Parse(raw)
 			if err != nil {
 				logger.Warn().Str("reason", core.PlainText(err.Error(), 200)).Msg("a message could not be read")
 				state = cmp.Or(map[string]string{"current": "partial_response"}[state], state)
 			} else {
 				m.Event.Source = "collector:" + c.tag
+				if c.mayMove {
+					core.MarkMail(m.Event, core.MailPlace{Mailbox: c.moves.name, Validity: validity, UID: uid, Key: mailKey(raw)})
+				}
 				if err := publish(m.Event); err != nil {
 					c.save(logger)
 					return "publish_failed", fmt.Errorf("the engine did not take the message: %w", err)
@@ -327,13 +343,17 @@ func (c *IMAPCollector) signIn(ctx context.Context, conn *imapConn) error {
 	var refused *imapRefusal
 	switch {
 	case c.microsoft != nil:
+		c.tokens.Lock()
 		token, err := c.microsoft.currentToken(ctx)
+		c.tokens.Unlock()
 		if err != nil {
 			return err
 		}
 		_, err = conn.do("AUTHENTICATE XOAUTH2", "user="+c.user+"\x01auth=Bearer "+token+"\x01\x01", "")
 		if errors.As(err, &refused) {
+			c.tokens.Lock()
 			c.microsoft.until = time.Time{}
+			c.tokens.Unlock()
 			return fmt.Errorf("%w; the app needs the permission IMAP.AccessAsApp and access to this mailbox", errIMAPSignIn)
 		}
 		return err
@@ -358,6 +378,7 @@ type imapConn struct {
 	in       *bufio.Reader
 	patience time.Duration
 	count    int
+	done     string // the last line of the last answer, which can hold COPYUID
 }
 
 type imapAnswer struct {
@@ -422,6 +443,7 @@ func (c *imapConn) within(wait time.Duration, command string, secrets ...string)
 		size += len(l.text) + len(l.data) + 64
 		if rest, ok := strings.CutPrefix(l.text, tag); ok {
 			if _, ok := imapCut(rest, "OK"); ok {
+				c.done = rest
 				return all, nil
 			}
 			return nil, &imapRefusal{rest}

@@ -280,8 +280,11 @@ domain_spoof: T1583.001, T1684.001
 gift_card_request: T1657, T1684.001
 help_desk_scam: T1684.001
 look_alike_link: T1566.002, T1583.001
+short_link: T1566.002
 lure_wave: T1534, T1566.002
 own_domain_forged: T1684.001, T1684.002
+look_alike_registered: T1583.001
+mail_record_weaker: T1584.002, T1684.002
 own_domain_list: -
 payment_redirect: T1657, T1684.001
 reply_chain_anomaly: T1566

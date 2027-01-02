@@ -1,11 +1,14 @@
 package api
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
 )
@@ -344,7 +347,27 @@ func (s *Server) handleEnforceRollback(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if id := strings.TrimPrefix(r.URL.Path, "/api/v1/enforce/rollback/"); strings.HasPrefix(id, core.MailIDPrefix) && r.Method == http.MethodPost {
+		s.returnMail(w, r, id)
+		return
+	}
 	s.serveRollback(w, r, records)
+}
+
+// returnMail puts a mail back that the action move_mail put aside.
+func (s *Server) returnMail(w http.ResponseWriter, r *http.Request, id string) {
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	err := core.ReturnMail(ctx, id)
+	s.logger.Warn().Str("mail", core.PlainText(id, 40)).Bool("failed", err != nil).Str("by", operatorDecisionActor(r)).Msg("a moved mail is taken back")
+	switch {
+	case errors.Is(err, core.ErrNoSuchMail):
+		writeError(w, http.StatusNotFound, "not_found", err.Error())
+	case err != nil:
+		writeError(w, http.StatusBadGateway, "return_failed", err.Error())
+	default:
+		s.writeEnforcementJSON(w, http.StatusOK, map[string]any{"id": id, "action": "move_mail", "rollback": "verified"})
+	}
 }
 
 // Keep receipt handling testable over HTTP without invoking host controls.
@@ -630,7 +653,7 @@ func (s *Server) handleEnforceConfigGet(w http.ResponseWriter, r *http.Request) 
 		"approval_gate":     approvalGate,
 		"policies":          policySummary,
 		"valid_presets":     core.ValidPresets(),
-		"valid_actions":     []string{"block_ip", "kill_process", "quarantine_file", "drop_connection", "disable_user", "end_sessions", "suspend_user", "require_new_password", "webhook", "command", "log_only"},
+		"valid_actions":     []string{"block_ip", "kill_process", "quarantine_file", "drop_connection", "disable_user", "end_sessions", "suspend_user", "require_new_password", "move_mail", "webhook", "command", "log_only"},
 	})
 }
 

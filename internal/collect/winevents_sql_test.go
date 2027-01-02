@@ -23,14 +23,14 @@ func TestSQLServerSignIns(t *testing.T) {
 		record string
 		want   string
 	}{
-		"wrong password":   {sqlXML("MSSQLSERVER", 18456, "sa", wrong, client), "auth_failure sa 203.0.113.9 "},
+		"wrong password":   {sqlXML("MSSQLSERVER", 18456, "sa", wrong, client), "auth_failure sa 203.0.113.9 MSSQLSERVER"},
 		"named instance":   {sqlXML("MSSQL$SQLEXPRESS", 18456, "sa", wrong, client), "auth_failure sa 203.0.113.9 SQLEXPRESS"},
-		"German":           {sqlXML("MSSQLSERVER", 18456, "sa", " Ursache: Das Kennwort stimmt nicht.", client), "auth_failure sa 203.0.113.9 "},
-		"this computer":    {sqlXML("MSSQLSERVER", 18456, "sa", wrong, " [CLIENT: <local machine>]"), "auth_failure sa  "},
-		"locked":           {sqlXML("MSSQLSERVER", 18486, "sa", client), "auth_failure sa 203.0.113.9 "},
-		"with SQL":         {sqlXML("MSSQLSERVER", 18454, "app", client), "auth_success app 203.0.113.9 "},
-		"with Windows":     {sqlXML("MSSQLSERVER", 18453, `CORP\ana`, " [CLIENT: fe80::1%4]"), `auth_success CORP\ana fe80::1 `},
-		"address as name":  {sqlXML("MSSQLSERVER", 18456, "x [CLIENT: 192.0.2.1]", wrong, client), "auth_failure x [CLIENT: 192.0.2.1] 203.0.113.9 "},
+		"German":           {sqlXML("MSSQLSERVER", 18456, "sa", " Ursache: Das Kennwort stimmt nicht.", client), "auth_failure sa 203.0.113.9 MSSQLSERVER"},
+		"this computer":    {sqlXML("MSSQLSERVER", 18456, "sa", wrong, " [CLIENT: <local machine>]"), "auth_failure sa  MSSQLSERVER"},
+		"locked":           {sqlXML("MSSQLSERVER", 18486, "sa", client), "auth_failure sa 203.0.113.9 MSSQLSERVER"},
+		"with SQL":         {sqlXML("MSSQLSERVER", 18454, "app", client), "auth_success app 203.0.113.9 MSSQLSERVER"},
+		"with Windows":     {sqlXML("MSSQLSERVER", 18453, `CORP\ana`, " [CLIENT: fe80::1%4]"), `auth_success CORP\ana fe80::1 MSSQLSERVER`},
+		"address as name":  {sqlXML("MSSQLSERVER", 18456, "x [CLIENT: 192.0.2.1]", wrong, client), "auth_failure x [CLIENT: 192.0.2.1] 203.0.113.9 MSSQLSERVER"},
 		"another program":  {sqlXML("Backup", 18456, "sa", wrong, client), ""},
 		"no address":       {sqlXML("MSSQLSERVER", 18456, "sa", wrong), ""},
 		"nothing in there": {sqlXML("MSSQLSERVER", 18456), ""},

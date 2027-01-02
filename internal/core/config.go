@@ -246,6 +246,8 @@ type CollectorConfig struct {
 	// UnusedRights makes aws_posture also ask which broad rights nobody uses. It
 	// needs two more read rights and more calls.
 	UnusedRights bool `yaml:"unused_rights,omitempty"`
+	// Move lets the action move_mail put surely forged mail of an imap mailbox aside.
+	Move bool `yaml:"move,omitempty"`
 	// ExpectEvery is the longest quiet time that is normal for this source.
 	ExpectEvery string `yaml:"expect_every,omitempty"`
 }
@@ -357,14 +359,17 @@ func (c CollectorsConfig) Validate() error {
 		if source.ExpectEvery != "" && slices.Contains([]string{"github", "okta", "office365", "aws_posture", "aws_s3", "imap"}, source.Type) {
 			return fmt.Errorf("%s does not work for %s; the engine already reports when its calls fail", setting, source.Type)
 		}
-		if source.CheckpointDir != "" && (source.Type != "nginx" && source.Type != "journald" && !source.firewallJournal() || runtime.GOOS != "linux") && source.Type != "windows_events" && source.Type != "macos_signins" {
-			return fmt.Errorf("collectors.sources[%d].checkpoint_dir requires the Linux nginx or journald collector, firewall without a log_path, windows_events or macos_signins", i)
+		if source.CheckpointDir != "" && (source.Type != "nginx" && source.Type != "journald" && !source.firewallJournal() || runtime.GOOS != "linux") && source.Type != "windows_events" && source.Type != "macos_signins" && !source.Move {
+			return fmt.Errorf("collectors.sources[%d].checkpoint_dir requires the Linux nginx or journald collector, firewall without a log_path, windows_events, macos_signins or imap with move: true", i)
 		}
 		if source.WholeFiles && source.Type != "json" && source.Type != "jsonlog" {
 			return fmt.Errorf("collectors.sources[%d].whole_files works only with the json collector", i)
 		}
 		if source.UnusedRights && source.Type != "aws_posture" {
 			return fmt.Errorf("collectors.sources[%d].unused_rights works only with aws_posture", i)
+		}
+		if source.Move && source.Type != "imap" {
+			return fmt.Errorf("collectors.sources[%d].move works only with imap", i)
 		}
 		if len(source.Programs) > 0 && source.Type != "journald" {
 			return fmt.Errorf("collectors.sources[%d].programs works only with journald", i)
@@ -471,11 +476,11 @@ func (c CollectorConfig) firewallJournal() bool {
 	return c.Type == "firewall" && strings.TrimSpace(c.LogPath) == ""
 }
 
-// DefaultJournalState gives journald, macos_signins, firewall and windows_events a folder for their place
+// DefaultJournalState gives journald, macos_signins, firewall, windows_events and imap with move a folder for their place
 // in the logs, so that a restart continues where it stopped.
 func (c *Config) DefaultJournalState() {
 	for i, source := range c.Collectors.Sources {
-		if (source.Type == "journald" || source.firewallJournal() || source.Type == "macos_signins" || source.Type == "windows_events") && source.CheckpointDir == "" && c.Collectors.StateDir == "" {
+		if (source.Type == "journald" || source.firewallJournal() || source.Type == "macos_signins" || source.Type == "windows_events" || source.Move) && source.CheckpointDir == "" && c.Collectors.StateDir == "" {
 			c.Collectors.Sources[i].CheckpointDir = filepath.Join(c.Bus.DataDir, "collectors")
 		}
 	}
@@ -1041,6 +1046,7 @@ func (c *Config) Validate() (warnings []string, errs []string) {
 	// Enforcement policy validation
 	if c.Enforcement != nil && c.Enforcement.Enabled {
 		errs = append(errs, c.Enforcement.identityIssues()...)
+		errs = append(errs, c.mailMoveIssues()...)
 		for _, action := range c.Enforcement.ApprovalGate.RequireApproval {
 			if !knownAction(action) {
 				errs = append(errs, fmt.Sprintf("enforcement.approval_gate.require_approval names unknown action %q", action))

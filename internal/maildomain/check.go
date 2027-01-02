@@ -37,6 +37,8 @@ type Finding struct {
 	Level string `json:"level"`
 	About string `json:"about"`
 	Text  string `json:"text"`
+
+	side bool // about the reports that others send, not about protection
 }
 
 // Neighbour is a look-alike name that can receive mail.
@@ -53,6 +55,9 @@ type Report struct {
 	Asked      int         `json:"look_alikes_asked"`
 	NotAsked   int         `json:"look_alikes_not_asked"`
 	Unanswered int         `json:"look_alikes_without_answer"`
+
+	// Free are the look-alike names of which DNS said that they get no mail.
+	Free []string `json:"-"`
 }
 
 // Options say what Check looks at besides the records of the name itself.
@@ -61,6 +66,7 @@ type Options struct {
 	Allow          []string // names of the same owner
 	SkipLookAlikes bool
 	Ages           *Ages // asks the registry for the age of the name, nil to skip
+	Slow           bool  // one question after the other, for a look that nobody waits for
 }
 
 const (
@@ -75,11 +81,12 @@ type check struct {
 	ctx    context.Context
 	dns    Resolver
 	report *Report
+	slow   bool
 }
 
 // Check asks DNS about a mail domain. It changes nothing.
 func Check(ctx context.Context, dns Resolver, domain string, o Options) *Report {
-	c := &check{ctx, dns, &Report{Domain: domain, Findings: []Finding{}, LookAlikes: []Neighbour{}}}
+	c := &check{ctx, dns, &Report{Domain: domain, Findings: []Finding{}, LookAlikes: []Neighbour{}}, o.Slow}
 	if o.Ages != nil {
 		c.age(o.Ages)
 	}
@@ -102,7 +109,7 @@ func Check(ctx context.Context, dns Resolver, domain string, o Options) *Report 
 }
 
 func (c *check) add(level, about, text string, values ...any) {
-	c.report.Findings = append(c.report.Findings, Finding{level, about, fmt.Sprintf(text, values...)})
+	c.report.Findings = append(c.report.Findings, Finding{Level: level, About: about, Text: fmt.Sprintf(text, values...)})
 }
 
 // txt returns the records that start with a word. A name without records and a
@@ -352,7 +359,11 @@ func (c *check) dmarc(mail bool) {
 	if strings.EqualFold(rule["t"], "y") {
 		c.add(Weak, "DMARC", "t=y marks the rule as a test, so receivers apply a weaker one")
 	}
+	n := len(c.report.Findings)
 	c.reportAddress(at, rule["rua"])
+	for i := range c.report.Findings[n:] {
+		c.report.Findings[n+i].side = true
+	}
 }
 
 // reportAddress checks that reports can arrive. Another domain must agree to
@@ -506,6 +517,8 @@ func (c *check) lookAlikes(allow []string) {
 			c.report.Unanswered++
 		} else if server != "" {
 			found[name] = server
+		} else {
+			c.report.Free = append(c.report.Free, name)
 		}
 	})
 	for _, l := range ask {
@@ -519,7 +532,11 @@ func (c *check) lookAlikes(allow []string) {
 func (c *check) each(names []string, ask func(string)) {
 	var group sync.WaitGroup
 	work := make(chan string)
-	for range min(len(names), maxQuestions) {
+	questions := maxQuestions
+	if c.slow {
+		questions = 1
+	}
+	for range min(len(names), questions) {
 		group.Go(func() {
 			for name := range work {
 				ask(name)
