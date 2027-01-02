@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/base64"
 	"encoding/json"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -52,5 +53,31 @@ func TestLiteLLMReadsFilesInTheRequest(t *testing.T) {
 	// A photo makes the request larger than a long conversation.
 	if got := ask(strings.Repeat("Apples and pears. ", 250_000)); strings.Contains(got, "holds at most") {
 		t.Error(got)
+	}
+}
+
+type heldReply struct {
+	*httptest.ResponseRecorder
+	held int
+}
+
+func (w *heldReply) Write(b []byte) (int, error) {
+	w.held = len(largeChats)
+	return w.ResponseRecorder.Write(b)
+}
+
+// The files of a large chat stay in memory until the answer is written.
+func TestPlaceOfALargeChatIsHeld(t *testing.T) {
+	s, _ := chatServer(t, nil)
+	for size, want := range map[int]int{100: 0, chatCheckBody: 1} {
+		file := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("a", size)))
+		body := liteLLMBody("request", []string{"Sum this up"}, `,"structured_messages":[{"role":"user","content":[{"type":"text","text":"Sum this up"},{"type":"file","file":{"file_data":"data:application/octet-stream;base64,`+file+`"}}]}]`)
+		r := httptest.NewRequest("POST", liteLLMPath, strings.NewReader(body))
+		r.Header.Set("x-api-key", "test-key")
+		w := &heldReply{ResponseRecorder: httptest.NewRecorder(), held: -1}
+		s.server.Handler.ServeHTTP(w, r)
+		if w.Code != 200 || w.held != want || len(largeChats) != 0 {
+			t.Errorf("%d bytes: %d, %d places held for the answer and %d after it", size, w.Code, w.held, len(largeChats))
+		}
 	}
 }

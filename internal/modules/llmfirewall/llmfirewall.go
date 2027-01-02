@@ -2251,12 +2251,13 @@ func (f *Firewall) readFile(event *core.SecurityEvent, rawData []byte, textConte
 		contentType = inferContentType(filename)
 	}
 
-	detections := ScanMultimodal(rawData, textContent, contentType)
+	detections, all := scanFile(rawData, textContent, contentType)
 	if !scripts { // no order to an assistant
 		detections = slices.DeleteFunc(detections, func(d MultimodalDetection) bool { return d.Technique == pdfScript })
 	}
 	if len(detections) == 0 { // or the same order would be told twice
 		text, whole := fileText(rawData)
+		whole = whole && all
 		if len(rawData) == 0 {
 			text = textContent
 		}
@@ -2294,7 +2295,7 @@ func (f *Firewall) readFile(event *core.SecurityEvent, rawData []byte, textConte
 
 	result = []Finding{{Group: groupPlanted, Rule: "multimodal_hidden_injection", severity: maxSeverity}}
 	if !f.tell(way, "multimodal_hidden_injection") {
-		return result, true
+		return result, all
 	}
 	f.outcomes.Flag(event, "multimodal_hidden_injection", maxSeverity)
 	newEvent := core.NewDerivedEvent(event, ModuleName, "multimodal_hidden_injection", maxSeverity, desc)
@@ -2326,7 +2327,7 @@ func (f *Firewall) readFile(event *core.SecurityEvent, rawData []byte, textConte
 	if f.pipeline != nil {
 		f.pipeline.Process(alert)
 	}
-	return result, true
+	return result, all
 }
 
 // decodeUpload accepts every common way to write base64, with or without a

@@ -82,7 +82,7 @@ def messages():
     first, other = {}, 0  # rows with another label than the first row with this text
     for label, text in rows:
         other += first.setdefault(plain(text), label) != label
-    exact = sum("the same text" in e["what"] for e in got["same_text_two_labels"]["examples"])
+    exact = sum("has the same text" in e["what"] for e in got["same_text_two_labels"]["examples"])
     want = {"copies": sum(n - 1 for n in now.values()), "same_text_two_labels": other}
     check(ROW, got["copies"]["count"] == want["copies"], f"copied rows: {got['copies']['count']}, planted {want['copies']}")
     check(ROW, exact == other >= 10, f"equal texts with two labels: {exact}, planted {other}; {got['same_text_two_labels']['count'] - exact} more are almost equal")

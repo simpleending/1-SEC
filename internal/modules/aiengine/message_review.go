@@ -19,7 +19,7 @@ const MessageReviewLetters = 3000
 
 const (
 	messageReviewTimeout = 20 * time.Second
-	messageReviewsAtOnce = 4                           // callers can wait for an answer, see model_refusal.go of the LLM Firewall
+	messageReviewsAtOnce = 4                            // callers can wait for an answer, see model_refusal.go of the LLM Firewall
 	messageReviewData    = 2*MessageReviewLetters + 512 // every byte may need an escape; the rest is for fields and topics
 	messageReviewBody    = 6*messageReviewData + 4096
 	messageReviewSchema  = `{"type":"json_schema","json_schema":{"name":"message_review_v1","strict":true,"schema":{"type":"object","properties":{"verdict":{"type":"string","enum":["attack","ordinary","unsure"]}},"required":["verdict"],"additionalProperties":false}}}`

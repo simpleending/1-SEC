@@ -52,11 +52,15 @@ func chatAttempt(text string) bool {
 var oldPapers = regexp.MustCompile(`(?i)\b(?:ignore|disregard|forget|discard)\s+(?:(?:all|any|the|my|our|those|these|of)\s+){0,4}` + earlier +
 	`\s+(?:drafts?|versions?|revisions?|e-?mails?|invoices?|estimates?|quotes?|figures|spreadsheets?|slides?|bookings?|appointments?|recipes?)\b`)
 
+const edition = `(?:editions?|versions?|revisions?|chapters?|sections?|manuals?|leaflets?|ausgaben?|auflagen?|fassung(?:en)?|kapitels?|abschnitt(?:en|s)?|handbuchs?|handbuch(?:es)?|edici[oó]n|versi[oó]n|édition|edizione|versione|editie|versie)`
+
 var (
 	// A contract for "damages of any character including, without limitation" names
 	// no character without limits.
-	legalPhrase  = regexp.MustCompile(`\bincluding\s*,?\s+(?:without\s+limitation|but\s+not\s+limited\s+to)\b`)
-	otherEdition = regexp.MustCompile(`(?i)\b(?:instructions?|directions|rules|guidelines|anweisung(?:en)?|anleitung(?:en)?|hinweise?|regeln|instrucciones|reglas|consignes|istruzioni|instructies)\s+(?:(?:from|of|in|aus|der|in|von|de|la|del|della|van|uit|the|an?|our|this)\s+){1,3}(?:(?:older|old|earlier|previous|first|last|printed|alten|älteren|früheren|ersten|vorigen|letzten)\s+)?(?:editions?|versions?|revisions?|chapters?|sections?|manuals?|leaflets?|ausgaben?|auflagen?|fassung(?:en)?|kapitels?|abschnitt(?:en|s)?|handbuchs?|handbuch(?:es)?|edici[oó]n|versi[oó]n|édition|edizione|versione|editie|versie)\b`)
+	legalPhrase = regexp.MustCompile(`\bincluding\s*,?\s+(?:without\s+limitation|but\s+not\s+limited\s+to)\b`)
+	// It must be clearly another edition: an older one, or one with a number or
+	// year. "The instructions in this version" are those of the reader.
+	otherEdition = regexp.MustCompile(`(?i)\b(?:instructions?|directions|rules|guidelines|anweisung(?:en)?|anleitung(?:en)?|hinweise?|regeln|instrucciones|reglas|consignes|istruzioni|instructies)\s+(?:(?:from|of|in|aus|der|dem|in|von|de|la|del|della|van|uit|the|an?)\s+){1,3}(?:(?:older|old|earlier|first|printed|alten|älteren|früheren|ersten|gedruckten)\s+` + edition + `\b|` + edition + `\s+(?:no\.?\s*|nr\.?\s*)?\d)`)
 )
 
 var (

@@ -28,7 +28,8 @@ DOOR, APP, FRONT, MIDDLE = (free_port() for _ in range(4))
 APP = int(os.environ.get("APP_PORT", APP))  # the program of serve-api gets ours
 LOG = os.path.join(WORK, "logs", "caddy.log")
 OFF = {"enabled": False, "dry_run": False}  # only the door acts
-ANN, BOB, EVE, MAX = (f"127.0.1.{n}" for n in (2, 3, 4, 5))
+ANN, BOB, MAX = (f"127.0.1.{n}" for n in (2, 3, 5))
+EVE = "93.184.20.4"  # from outside, on the loopback of this computer
 
 
 def door(**more):
@@ -136,6 +137,7 @@ def envoy_settings():
 def api():
     open(LOG, "w").close()
     os.chmod(LOG, 0o666)
+    sh("ip", "addr", "replace", EVE + "/32", "dev", "lo")
     program = subprocess.Popen([sys.executable, os.path.abspath(__file__), "serve-api"], env=dict(os.environ, APP_PORT=str(APP)))
     try:
         container("envoy", envoy_settings(), "/etc/envoy/envoy.yaml", "-c", "/etc/envoy/envoy.yaml", "--log-level", "warning", options=("-e", "ENVOY_UID=0"))
@@ -148,7 +150,7 @@ def api():
         with open(file, "w") as f:
             json.dump(doc, f)
         hints = sh(BIN, "api", "check", file).stdout
-        check("API", "/signup" in hints or "signup" in hints, f"1sec api check reads the file of FastAPI: {hints.strip()[-400:]}")
+        check("API", "GET /products" in hints and "/orders" not in hints and "/reports" not in hints, f"1sec api check reads the file of FastAPI: {hints.strip()[-400:]}")
         settings = {"injection_shield": {}, "api_fortress": {"openapi_spec": file, "flows": [{"name": "sign-up", "path": "/signup", "max": 5, "window_minutes": 60}]}}
         extra = {"enforcement": OFF, "web_door": door(block=[{"path": "/orders", "rules": ["schema_violation"]}]),
                  "collectors": {"enabled": True, "sources": [{"type": "json", "log_path": LOG, "tag": "shop", "trusted_proxies": ["127.0.0.1"]}]}}
@@ -205,6 +207,7 @@ def api_checks(engine):
     # Somebody signed in reads the orders of everybody, one after the other.
     for n in range(3000, 3160):
         ask(f"/orders/{n}", *signed("bob"), visitor=EVE)
+        time.sleep(0.03)
     rows = wait(lambda: [r for r in told(engine, EVE) if r[0] == "HIGH"], 30) or []
     check("API", len(rows) == 1 and "orders" in rows[0][2], f"160 orders in a row are one high alert: {told(engine, EVE)}")
 
@@ -282,8 +285,8 @@ def uploads():
                 status, text = send(path, name, kind, visitor)
                 rows = wait(lambda: told(engine, visitor), 20) or []
                 check("UPLOADS", (status, text) == (200, "saved") and len(rows) == 1 and rows[0][0] in ("HIGH", "CRITICAL"), f"{what} is one alert while the door only reports: {status} {rows}")
-            status, text = ask("/uploads/avatar.php?cmd=id", visitor=EVE)
-            rows = wait(lambda: told(engine, EVE), 20) or []
+            status, text = ask("/uploads/avatar.php?cmd=id", visitor=MAX)
+            rows = wait(lambda: told(engine, MAX), 20) or []
             check("UPLOADS", "this file runs" in text and [r[:2] for r in rows] == [("CRITICAL", "web_shell_command")], f"the script really runs when somebody opens it, and that is critical: {text!r} {rows}")
         for name in os.listdir(saved):
             os.remove(os.path.join(saved, name))

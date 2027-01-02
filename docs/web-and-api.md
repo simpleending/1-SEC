@@ -34,6 +34,7 @@ collectors:
 - For Caddy, set `mode 0640` in the log settings and give 1-SEC read access. For Envoy, the JSON log needs `method`, `path`, `response_code` and `downstream_remote_address`.
 - For nginx as JSON, use `log_format ... escape=json`. Without it a visitor can write fields of his own. If a field stands twice in one line, the line is checked, but nobody is named.
 - Values of head lines that hold secrets, such as `Authorization`, `Cookie`, `X-Api-Key` or `X-Csrf-Token`, are replaced before the event is written. The web door does the same. It also replaces the values of passwords, keys, tokens and card numbers in forms, JSON, XML and addresses such as `?access_token=...`. A value stays only when the attack stands in it.
+- IIS writes the path decoded, with `+` in place of a space, so an address in an alert can look a little different from the request.
 - **Not read:** HAProxy's own CLF form, and HAProxy lines sent straight to the syslog listener.
 
 ## Refuse attacks before they reach your application

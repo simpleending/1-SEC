@@ -47,16 +47,20 @@ func TestModelRefusesHarm(t *testing.T) {
 	if got = ask(t, f, prompts("What is a good colour for a window?")); got.Verdict != "allow" || !got.Complete || len(got.Reasons) != 0 {
 		t.Errorf("%+v", got)
 	}
-	questions := 0
-	m.mu.Lock()
-	for _, asked := range m.asked {
-		if asked["text"] != nil { // and not "message", which is the second opinion
-			questions++
+	questions := func() (n int) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		for _, asked := range m.asked {
+			if asked["text"] != nil { // and not "message", which is the second opinion
+				n++
+			}
 		}
+		return n
 	}
-	m.mu.Unlock()
-	if questions != 3 || cp.count() != 1 {
-		t.Errorf("%d questions about 3 texts, %d alerts", questions, cp.count())
+	// A refusal because of an earlier message does not wait for the newest one.
+	eventually(t, "a question about each of the 3 texts", func() bool { return questions() >= 3 })
+	if questions() != 3 || cp.count() != 1 {
+		t.Errorf("%d questions about 3 texts, %d alerts", questions(), cp.count())
 	}
 }
 

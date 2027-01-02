@@ -32,10 +32,34 @@ const (
 	agentCallsPerSecond = 2000 // many sessions and agents on one computer
 )
 
-// largeChats bounds the memory for requests with pictures or documents.
+// largeChats bounds the memory for requests with pictures or documents. The
+// files live until the answer is written, and so does the place.
 var largeChats = make(chan struct{}, 2)
 
 const largeChatWait = 5 * time.Second
+
+func isLargeChat(r *http.Request) bool {
+	return r.Method == http.MethodPost && r.URL.Path == liteLLMPath && r.ContentLength > chatCheckBody && r.ContentLength <= chatFilesBody
+}
+
+// placeForLargeChat waits for a place. When it returns false it has answered
+// already, or nobody waits for an answer.
+func placeForLargeChat(w http.ResponseWriter, r *http.Request) (leave func(), ok bool) {
+	if !isLargeChat(r) {
+		return func() {}, true
+	}
+	wait := time.NewTimer(largeChatWait)
+	defer wait.Stop()
+	select {
+	case largeChats <- struct{}{}:
+		return func() { <-largeChats }, true
+	case <-wait.C:
+		w.Header().Set("Cache-Control", "no-store")
+		writeError(w, http.StatusServiceUnavailable, "busy", "too many chats with large files at the same time")
+	case <-r.Context().Done():
+	}
+	return nil, false
+}
 
 func isChatCheck(path string) bool { return path == chatCheckPath || path == liteLLMPath }
 
@@ -75,17 +99,8 @@ func (s *Server) readChatCheck(w http.ResponseWriter, r *http.Request, body any,
 		return false
 	}
 	most, limit := int64(chatCheckBody), "4 MiB"
-	if r.URL.Path == liteLLMPath && r.ContentLength > chatCheckBody && r.ContentLength <= chatFilesBody {
-		select {
-		case largeChats <- struct{}{}:
-			defer func() { <-largeChats }()
-			most = chatFilesBody
-		case <-time.After(largeChatWait):
-			writeError(w, http.StatusServiceUnavailable, "busy", "too many chats with large files at the same time")
-			return false
-		case <-r.Context().Done():
-			return false
-		}
+	if isLargeChat(r) { // and has a place
+		most = chatFilesBody
 	}
 	if r.URL.Path == liteLLMPath {
 		limit = "24 MiB"
@@ -195,6 +210,11 @@ type liteLLMReply struct {
 }
 
 func (s *Server) handleLiteLLM(w http.ResponseWriter, r *http.Request) {
+	leave, ok := placeForLargeChat(w, r)
+	if !ok {
+		return
+	}
+	defer leave()
 	var body liteLLMRequest
 	if !s.readChatCheck(w, r, &body, false) {
 		return
