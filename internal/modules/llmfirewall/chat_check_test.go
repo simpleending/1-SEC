@@ -175,8 +175,10 @@ func TestCheckSurvivesAPanic(t *testing.T) {
 	if r.Verdict != "block" || r.Unchecked != uncheckedError {
 		t.Errorf("%+v", r)
 	}
-	if len(f.checks.queue.places) != 0 {
-		t.Error("the place was not given back")
+	for from := time.Now(); len(f.checks.queue.places) > 0; time.Sleep(10 * time.Millisecond) { // just after the answer
+		if time.Since(from) > 10*time.Second {
+			t.Fatal("the place was not given back")
+		}
 	}
 }
 
