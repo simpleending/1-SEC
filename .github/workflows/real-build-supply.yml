@@ -1,5 +1,5 @@
-# Licences, packages before their installation, cloud sign-in, the repeated cluster
-# check and the packages for Linux, against real registries and systems on throwaway
+# Licences, packages before their installation, and the results of the file check and
+# the project check, against real registries, programs and public data on throwaway
 # runners.
 name: Real supply checks
 
@@ -15,42 +15,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # While this part is built. This job goes away at the end.
-  units:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    env:
-      CHANGED: ./configs ./internal/api ./internal/clustercheck ./internal/collect ./internal/compliance ./internal/core ./internal/modelfile ./internal/exposure ./internal/filecheck ./internal/modules/cloudposture ./internal/modules/supplychain ./cmd/1sec
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with:
-          go-version-file: go.mod
-      - name: Build and vet
-        shell: bash
-        run: |
-          go mod verify
-          go build ./... && go vet $CHANGED
-      - name: staticcheck
-        if: matrix.os == 'ubuntu-24.04'
-        run: |
-          go install honnef.co/go/tools/cmd/staticcheck@v0.7.0
-          "$(go env GOPATH)/bin/staticcheck" -checks='all,-U1000,-ST1000,-ST1005,-S1007,-S1009,-S1039,-SA1019,-SA5011' $CHANGED
-      - name: Unit tests
-        shell: bash
-        run: go test -timeout 25m ./...
-      - name: gosec
-        if: ${{ !cancelled() && matrix.os == 'ubuntu-24.04' }}
-        run: |
-          go install github.com/securego/gosec/v2/cmd/gosec@latest
-          "$(go env GOPATH)/bin/gosec" -quiet -exclude=G101 -severity=high -confidence=medium -concurrency=4 ./cmd/... ./internal/...
-
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -67,148 +31,6 @@ jobs:
           name: program
           path: bin
           retention-days: 1
-
-  # real-aws.yml runs this on the release branch. Here it is only for the time of the work.
-  aws:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with:
-          go-version-file: go.mod
-      - run: go test -race -c -o collect.test ./internal/collect && CGO_ENABLED=0 go build -o bin/1sec ./cmd/1sec
-      - run: |
-          python3.12 -m venv "$RUNNER_TEMP/moto"
-          "$RUNNER_TEMP/moto/bin/pip" install -q --no-deps --require-hashes -r tests/real/moto-requirements.txt
-          echo "127.0.0.1 123456789012.localhost" | sudo tee -a /etc/hosts
-          ONESEC_BIN="$PWD/bin/1sec" ONESEC_COLLECT_TEST="$PWD/collect.test" "$RUNNER_TEMP/moto/bin/python" tests/real/aws_posture.py
-
-  # As real-files.yml, for the time of the work.
-  cluster:
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: program
-          path: bin
-      - run: |
-          chmod +x bin/1sec && docker pull -q alpine:3.24
-          kind create cluster --wait 120s && kind load docker-image alpine:3.24
-          ONESEC_BIN="$PWD/bin/1sec" python3 tests/real/files.py repeat
-          ONESEC_BIN="$PWD/bin/1sec" python3 tests/real/files.py evidence
-
-  # Temporary: real-models.yml does this on feat/v*.
-  models:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - name: Set up Go
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with:
-          go-version-file: go.mod
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with:
-          python-version: "3.13"
-      - name: Get the libraries
-        run: |
-          python -m venv "$RUNNER_TEMP/models-env"
-          "$RUNNER_TEMP/models-env/bin/pip" install -q --require-hashes --no-deps --only-binary :all: \
-            --extra-index-url https://download.pytorch.org/whl/cpu -r tests/real/model-requirements.txt
-          echo "torch==2.9.1+cpu --hash=sha256:39b3dff6d8fba240ae0d1bede4ca11c2531ae3b47329206512d99e17907ff74b" > "$RUNNER_TEMP/old.txt"
-          "$RUNNER_TEMP/models-env/bin/pip" install -q --require-hashes --no-deps --only-binary :all: --target "$RUNNER_TEMP/old-torch" \
-            --index-url https://download.pytorch.org/whl/cpu -r "$RUNNER_TEMP/old.txt"
-          python -m venv "$RUNNER_TEMP/tf-env"
-          "$RUNNER_TEMP/tf-env/bin/pip" install -q --require-hashes --no-deps --only-binary :all: -r tests/real/tensorflow-requirements.txt
-      - name: Get the public models
-        run: |
-          mkdir "$RUNNER_TEMP/public" && cd "$RUNNER_TEMP/public"
-          while read -r name sum from; do
-            curl -fsSL --retry 3 -o "$name" "https://huggingface.co/$from"
-            echo "$sum  $name" | sha256sum -c -
-          done <<'LIST'
-          bert-tiny.bin dab2c2bddcfb48ea430ef63fd76d46d67d704487844d967256a50dd7d7fd0a66 prajjwal1/bert-tiny/resolve/6f75de8b60a9f8a2fdf7b69cbd86d9e64bcb3837/pytorch_model.bin
-          gpt2.bin 4fab47c129967e0db58e8faf8494e4bd04f2ea79bbe287ac2f90c4183c0194be hf-internal-testing/tiny-random-gpt2/resolve/71034c5d8bde858ff824298bdedc65515b97d2b9/pytorch_model.bin
-          gpt2.safetensors 8111d5afb0715dbf5a31396d31432cb56370ba23f6650a035ea0fc8a20b4e500 hf-internal-testing/tiny-random-gpt2/resolve/71034c5d8bde858ff824298bdedc65515b97d2b9/model.safetensors
-          gpt2.h5 9ccb1b43b02b0ce538d412ed16bd7dcee4e91651741334a3cb3caecb33cc604c hf-internal-testing/tiny-random-gpt2/resolve/71034c5d8bde858ff824298bdedc65515b97d2b9/tf_model.h5
-          minilm.onnx 4278337fd0ff3c68bfb6291042cad8ab363e1d9fbc43dcb499fe91c871902474 sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/onnx/model_qint8_avx512.onnx
-          wine.joblib f163e61594190915171651609102ecf30a4dfa23a140f6d28cfa8f06dbda6952 julien-c/wine-quality/resolve/90ef3b74e2728ee35ac84e774fa34d8d7697c60c/sklearn_model.joblib
-          LIST
-          while read -r name sum from; do
-            mkdir -p "$(dirname "$name")"
-            curl -fsSL --retry 3 -o "$name" "https://$from"
-            echo "$sum  $name" | sha256sum -c -
-          done <<'LIST'
-          resnet/saved_model.pb 71534964df01c009ccbcd902900bb1ecbb2d18cd6b7d4b78ae72fb3ba0561827 huggingface.co/linda014/HTP_Classification_Saved_Models/resolve/f88253741e66bdc4684a05024bcafe5213cd173c/Models/modelResNet50/saved_model.pb
-          resnet/keras_metadata.pb a7a3ea1259e714d51dc93e4ac910fabfee8190e1f8ce1b72da427d31fb793364 huggingface.co/linda014/HTP_Classification_Saved_Models/resolve/f88253741e66bdc4684a05024bcafe5213cd173c/Models/modelResNet50/keras_metadata.pb
-          bert1/saved_model.pb 64e5da474f824a8c67c8c8750c95a0bef62c3b41e00ef908e4f1727f2edf2943 raw.githubusercontent.com/tensorflow/tensorflow/fde59a78b2b7d95140bcbec4d704db5e07739a1a/tensorflow/cc/saved_model/testdata/bert1/saved_model.pb
-          half_plus_two/saved_model.pb 4e250217d66c0e9b532b9384bad32fafb6a286fec5a67e2e457925b994473daa raw.githubusercontent.com/tensorflow/tensorflow/fde59a78b2b7d95140bcbec4d704db5e07739a1a/tensorflow/cc/saved_model/testdata/half_plus_two/00000123/saved_model.pb
-          asset/saved_model.pb 1fd1d22913556f2cab68ebf061c6f6ce2621acf431089882612e20502618d362 raw.githubusercontent.com/tensorflow/tensorflow/fde59a78b2b7d95140bcbec4d704db5e07739a1a/tensorflow/cc/saved_model/testdata/AssetModule/saved_model.pb
-          table/saved_model.pb 0a749ec112922fb36ce41ad3e26f4ef96075cf1fcc99c243c05bb1ac4ad617e6 raw.githubusercontent.com/tensorflow/tensorflow/fde59a78b2b7d95140bcbec4d704db5e07739a1a/tensorflow/cc/saved_model/testdata/StaticHashTableModule/saved_model.pb
-          debug/saved_model_debug_info.pb 1a98391cec6662213b643b5a54f225a57ea022403025f4c8aa41c90739d01ddd raw.githubusercontent.com/tensorflow/tensorflow/fde59a78b2b7d95140bcbec4d704db5e07739a1a/tensorflow/cc/saved_model/testdata/VarsAndArithmeticObjectGraph/debug/saved_model_debug_info.pb
-          LIST
-      - name: Read them all
-        run: |
-          go build -o 1sec ./cmd/1sec
-          PATH="$RUNNER_TEMP/models-env/bin:$PATH" ONESEC_BIN="$PWD/1sec" MODELS="$RUNNER_TEMP/public" TF_PYTHON="$RUNNER_TEMP/tf-env/bin/python" OLD_TORCH="$RUNNER_TEMP/old-torch" python tests/real/model_files.py
-
-  # Temporary: real-service.yml does this on feat/v*.
-  packages:
-    name: packages, deb on Ubuntu, rpm and service on Fedora
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    env:
-      CGO_ENABLED: "0"
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with:
-          go-version-file: go.mod
-      - name: Build the old version of both packages
-        run: |
-          command -v rpmbuild || { sudo apt-get update -q; sudo apt-get install -y -q rpm; }
-          go build -ldflags "-X main.version=0.7.90" -o 1sec ./cmd/1sec
-          packaging/linux/build.sh 1sec 0.7.90 amd64 old
-          echo "# new in this version" >>packaging/service/config.yaml # so that an update has other first settings
-      - name: Build the new version as a release does
-        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
-        env:
-          GORELEASER_CURRENT_TAG: v0.7.91
-        with:
-          version: "v2.20.3"
-          args: release --snapshot --clean --skip=publish,sign,sbom
-      - name: The signed list would have the packages, and they hold the program of the archive
-        run: |
-          git checkout packaging/service/config.yaml
-          packaging/linux/same-program.sh dist
-          cd dist
-          sha256sum --check checksums.txt
-          test "$(grep -cE ' 1sec[_-].*[.](deb|rpm)$' checksums.txt)" = 4
-          dpkg-deb --info 1sec_*_amd64.deb
-          dpkg-deb --contents 1sec_*_amd64.deb
-          rpm -qip --scripts 1sec-*.x86_64.rpm
-          rpm -qlvp 1sec-*.x86_64.rpm
-          tar -xzOf 1sec_*_linux_amd64.tar.gz 1sec >../1sec-new && chmod +x ../1sec-new
-      - name: The deb package
-        run: sudo env "PATH=$PATH" "HOME=$HOME" GITHUB_ACTIONS=true python3 -B tests/real/service.py old/1sec_0.7.90_amd64.deb packages dist/1sec_*_amd64.deb dist/1sec_*_linux_amd64.tar.gz
-      - name: Service and rpm package on Fedora
-        if: success() || failure()
-        run: bash tests/real/service_container.sh
-      - name: Tests of the release scripts
-        if: ${{ !cancelled() }}
-        run: python3 -B -m unittest discover -s .github -p 'test_*.py'
 
   trial:
     needs: build

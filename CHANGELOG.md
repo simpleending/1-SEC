@@ -191,7 +191,7 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 ### AI models, chats and assistants
 
 - New: `1sec alerts explain <id>` asks the AI model that you connected what an alert means. It is off by default, starts only when a person asks, and changes nothing. `--show-prompt` shows what would be sent and sends nothing.
-- `1sec alerts explain` replaces every name that an alert took from its event before it asks a cloud model, including computers in network paths, names of resources and saved names of controllers.
+- `1sec alerts explain` replaces every name that an alert took from its event before it asks a cloud model, including computers in network paths, names of resources, roles and policies in AWS alerts, and saved names of controllers.
 - Data Poisoning Guard: `allowed_model_formats` and `allowed_model_publishers` (off by default) limit which models may be used. The answers of a model are compared while it runs. Ordinary retrieved text no longer raises a Critical alert, and hidden code in newer pickle files is found. Text in the `signature` field no longer counts as signed.
 - New: `1sec agent-hook` lets Claude Code, Codex and Cursor [ask 1-SEC before a tool call](docs/ai-agents.md), and `1sec mcp-gateway` stands in front of a local MCP server: allowed tools, approval of new and changed tools, and a record of calls. Both watch by default. `1sec agents` shows agent sessions and pauses one.
 - New: the MCP gateway also reads what tools answer. It reports texts that give orders to the assistant, and keys or personal data, and can hold the answer back or hide the values (`--planted-orders`, `--private-data`).
