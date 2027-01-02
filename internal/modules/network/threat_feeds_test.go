@@ -366,3 +366,35 @@ func TestThreatFeedWatcherReloadsWhileInUse(t *testing.T) {
 		_ = g.HandleEvent(flow("8.8.4.4", "10.0.0.5"))
 	}
 }
+
+func TestFeedsAreOfferedForFiles(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bundle.json")
+	now, old, gone := strings.Repeat("a1", 32), strings.Repeat("b2", 20), strings.Repeat("c3", 16)
+	writeFeed(t, path, bundle(indicator(1, "[file:hashes.'SHA-256' = '"+now+"']", ""),
+		indicator(2, "[file:hashes.MD5 = '"+gone+"']", `,"valid_until":"2026-01-03T00:00:00Z"`)), time.Now())
+	stale := filepath.Join(t.TempDir(), "old.txt")
+	writeFeed(t, stale, old+"\n", time.Now().Add(-1000*time.Hour))
+	g, _, err := startWith(t, feedSettings(path, stale))
+	if err != nil {
+		t.Fatal(err)
+	}
+	feeds := core.CurrentFileFeeds()
+	if feeds == nil || !feeds.HasChecksums() {
+		t.Fatal("not offered")
+	}
+	for sum, want := range map[string]string{now: "bundle.json", old: "old.txt", gone: "", strings.Repeat("d4", 32): ""} {
+		got, found := feeds.ListedFile([]string{strings.Repeat("0", 64), sum})
+		if got.Feed != want || found != (want != "") || got.Stale != (want == "old.txt") {
+			t.Errorf("%s: %+v", sum, got)
+		}
+	}
+	if s := g.ThreatIntelStatus(); s.Matches != 1 || s.StaleMatches != 1 || s.ExpiredMatches != 1 {
+		t.Errorf("%+v", s)
+	}
+	_ = g.Stop()
+	for end := time.Now().Add(5 * time.Second); core.CurrentFileFeeds() == feeds && time.Now().Before(end); time.Sleep(time.Millisecond) {
+	}
+	if core.CurrentFileFeeds() == feeds {
+		t.Error("still offered after the stop")
+	}
+}

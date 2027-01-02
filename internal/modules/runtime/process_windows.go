@@ -63,6 +63,16 @@ func creationTime(process windows.Handle) time.Time {
 	return time.Unix(0, created.Nanoseconds()).UTC()
 }
 
+// created is the start time of the program that has this number now.
+func (toolhelpSource) created(pid uint32) time.Time {
+	process, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return time.Time{}
+	}
+	defer windows.CloseHandle(process)
+	return creationTime(process)
+}
+
 func (toolhelpSource) detail(entry processEntry) processDetail {
 	var d processDetail
 	process, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, entry.pid)

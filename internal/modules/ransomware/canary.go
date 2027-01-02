@@ -19,6 +19,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -52,13 +53,15 @@ type canaryFile struct {
 }
 
 type canaryMonitor struct {
+	ctx       context.Context
 	mu        sync.Mutex
+	dirs      []string
 	stateFile string
 	interval  time.Duration
 	files     []canaryFile
 	redeploys map[string]int
 	unopened  map[string]int       // failed opens in a row; another program may hold the file for a moment
-	away      map[string]bool      // folders that are missing right now
+	away      map[string]string    // folders that hold no watched decoys right now, and why
 	reported  map[string]bool      // reported, but not replaced yet
 	held      map[string]time.Time // changed just now; told when the program is known, or after hold
 	mentioned map[string]bool      // held, but an alert has named the file already
@@ -84,6 +87,7 @@ type CanaryStatus struct {
 	Named     bool   // the system says which program changes a decoy
 	Stop      string // off, no_rule, dry_run or on
 	Paths     []string
+	Away      []string `json:",omitempty"` // folders without watched decoys now, and why
 	Changed   []string `json:",omitempty"` // the last changes, also those that had no alert of their own
 }
 
@@ -100,10 +104,21 @@ func (i *Interceptor) CanaryStatus() CanaryStatus {
 	}
 	status.Stop = stopMode(i.cfg, i.stopProgram)
 	status.Changed = append(status.Changed, m.changed...)
+	status.Away = m.absent()
 	for _, f := range m.files {
 		status.Paths = append(status.Paths, f.Path)
 	}
 	return status
+}
+
+// absent lists the folders without watched decoys. The caller holds the lock.
+func (m *canaryMonitor) absent() (list []string) {
+	for _, dir := range m.dirs {
+		if why, away := m.away[dir]; away {
+			list = append(list, dir+" ("+why+")")
+		}
+	}
+	return list
 }
 
 // startCanaries deploys and begins watching. With no configured folders it only
@@ -126,11 +141,13 @@ func (i *Interceptor) startCanaries(ctx context.Context, settings map[string]int
 		return nil
 	}
 	m := &canaryMonitor{
+		ctx:       ctx,
+		dirs:      dirs,
 		stateFile: stateFile,
 		interval:  time.Duration(getIntSetting(settings, "canary_check_seconds", defaultCanarySeconds)) * time.Second,
 		redeploys: map[string]int{},
 		unopened:  map[string]int{},
-		away:      map[string]bool{},
+		away:      map[string]string{},
 		reported:  map[string]bool{},
 		seen:      map[string]*core.ProcessRun{},
 		several:   map[string]bool{},
@@ -147,7 +164,7 @@ func (i *Interceptor) startCanaries(ctx context.Context, settings map[string]int
 		return errors.New("canary_check_seconds must be from 1 to 3600")
 	}
 	i.canaries = m
-	if err := m.deploy(dirs, previous); err != nil {
+	if err := m.deploy(previous); err != nil {
 		i.canaries = nil
 		return err
 	}
@@ -156,22 +173,28 @@ func (i *Interceptor) startCanaries(ctx context.Context, settings map[string]int
 		return nil
 	}
 	i.logger.Info().Int("folders", len(dirs)).Int("canaries", len(m.files)).Msg("ransomware canaries deployed")
-	m.listen(ctx, dirs)
+	m.listen(ctx, slices.DeleteFunc(slices.Clone(dirs), func(dir string) bool { return m.away[dir] != "" }))
 	m.run(func() { m.watch(ctx) })
 	return nil
 }
 
-func (m *canaryMonitor) deploy(dirs []string, previous []canaryFile) error {
+func (m *canaryMonitor) deploy(previous []canaryFile) error {
 	var found []canaryFinding
 	defer m.send(&found) // runs after the unlock below
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	configured := map[string]bool{}
-	for _, dir := range dirs {
+	for _, dir := range m.dirs {
 		configured[dir] = true
+		if why := folderAway(dir); why != "" {
+			m.away[dir] = why
+		}
 	}
-	have := map[string]bool{} // dir + prefix with an intact canary
 	for _, file := range previous {
+		if m.away[file.Dir] != "" || !configured[file.Dir] && folderAway(file.Dir) != "" {
+			m.files = append(m.files, file) // that the disk is away says nothing about the file
+			continue
+		}
 		change := inspectCanary(file)
 		for try := 0; change == canaryUnreadable && try < 5; try++ {
 			time.Sleep(300 * time.Millisecond)
@@ -191,27 +214,60 @@ func (m *canaryMonitor) deploy(dirs []string, previous []canaryFile) error {
 			found = append(found, m.note(file, change+" while monitoring was stopped", nil))
 		default:
 			m.files = append(m.files, file)
-			have[file.Dir+"\x00"+file.Prefix] = true
 		}
 	}
-	for _, dir := range dirs {
-		for _, prefix := range canaryPrefixes {
-			if have[dir+"\x00"+prefix] {
-				continue
-			}
-			file, err := createCanary(dir, prefix)
-			if err != nil {
-				return fmt.Errorf("create canary in %s: %w", dir, err)
-			}
-			m.files = append(m.files, file)
-			// Saved after every create so a crash cannot orphan an unrecorded file.
-			if err := saveCanaryState(m.stateFile, m.files); err != nil {
-				_ = os.Remove(file.Path)
-				return err
-			}
+	for _, dir := range m.dirs {
+		if m.away[dir] != "" {
+			continue
+		}
+		if err := m.fill(dir); err != nil {
+			return err
 		}
 	}
 	return saveCanaryState(m.stateFile, m.files)
+}
+
+// fill creates the decoys that a folder lacks. A folder that takes none counts
+// as away. The error is about the record. The caller holds the lock.
+func (m *canaryMonitor) fill(dir string) error {
+	for _, prefix := range canaryPrefixes {
+		if slices.ContainsFunc(m.files, func(f canaryFile) bool { return f.Dir == dir && f.Prefix == prefix }) {
+			continue
+		}
+		file, err := createCanary(dir, prefix)
+		if err != nil {
+			m.away[dir] = "no decoy file can be created there: " + plainCause(err)
+			return nil
+		}
+		m.files = append(m.files, file)
+		// Saved after every create so a crash cannot orphan an unrecorded file.
+		if err := saveCanaryState(m.stateFile, m.files); err != nil {
+			_ = os.Remove(file.Path)
+			return err
+		}
+	}
+	delete(m.away, dir)
+	return nil
+}
+
+// returned looks for folders that can be used again. The caller holds the lock.
+func (m *canaryMonitor) returned() (back []string) {
+	for _, dir := range m.dirs {
+		if m.away[dir] == "" {
+			continue
+		}
+		if why := folderAway(dir); why != "" {
+			m.away[dir] = why
+			continue
+		}
+		if err := m.fill(dir); err != nil {
+			m.failures++
+			m.warn("could not save canary state", err)
+		} else if m.away[dir] == "" {
+			back = append(back, dir)
+		}
+	}
+	return back
 }
 
 type canaryFinding struct {
@@ -225,6 +281,9 @@ type canaryFinding struct {
 // listen asks the system to report changes at once, together with the program
 // where it can. The regular check stays as the safety net.
 func (m *canaryMonitor) listen(ctx context.Context, dirs []string) {
+	if len(dirs) == 0 {
+		return
+	}
 	real := make([]string, len(dirs))
 	for n, dir := range dirs {
 		real[n] = dir
@@ -354,8 +413,11 @@ func inspectCanary(file canaryFile) string {
 func (m *canaryMonitor) scan() {
 	var found []canaryFinding
 	defer m.send(&found) // runs after the unlock below
+	var back []string
+	defer func() { m.listen(m.ctx, back) }() // the system forgot what was away
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	defer func() { back = m.returned() }()
 	changed := false
 	kept := m.files[:0:0]
 	var waiting []canaryFinding
@@ -371,18 +433,17 @@ func (m *canaryMonitor) scan() {
 			kept = append(kept, file)
 			continue
 		}
-		if info, err := os.Stat(file.Dir); err != nil || !info.IsDir() {
+		if why := folderAway(file.Dir); why != "" {
 			// The share or disk is away. That says nothing about the file.
 			delete(m.held, file.Path)
-			if !m.away[file.Dir] {
-				m.away[file.Dir] = true
+			if m.away[file.Dir] == "" {
 				m.failures++
-				m.warn("a canary folder is not available; its canaries are not watched until it returns", err)
+				m.warn("a canary folder is not available; its canaries are not watched until it returns", errors.New(why))
 			}
+			m.away[file.Dir] = why
 			kept = append(kept, file)
 			continue
 		}
-		delete(m.away, file.Dir)
 		if change == canaryUnreadable {
 			if m.unopened[file.Path]++; m.unopened[file.Path] < 4 {
 				kept = append(kept, file)

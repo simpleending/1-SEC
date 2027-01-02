@@ -75,7 +75,7 @@ These changes are in development. The [v0.7.1 packages](https://github.com/simpl
 | Can it read my firewall and network logs? | [Yes](docs/network-logs.md): UFW, iptables, nftables, pfSense, OPNsense, FortiGate, Cisco ASA, Suricata, Zeek, NetFlow, IPFIX and AWS VPC flow logs. |
 | Does it see who tries passwords at my database or mail server? | [Yes](docs/connect-your-systems.md#sign-ins-of-databases-mail-vpn-and-ftp-servers), from the logs of PostgreSQL, MySQL, MariaDB, Dovecot, Postfix, OpenVPN and FTP servers, also when they run in [Docker containers](docs/connect-your-systems.md#logs-of-docker-containers). |
 | Can it watch a plant or building network? | [Yes](docs/optional-checks.md#keep-a-list-of-your-devices-and-who-talks-to-them), through Suricata or Zeek. It keeps a device list, learns who talks to your controllers and checks written values against your limits. It reports and does not stop an order. |
-| Can it start with the computer? | [Yes](docs/service.md), on Linux with systemd, macOS and Windows. `1sec service install --dry-run` shows every step first. |
+| Can it start with the computer? | [Yes](docs/service.md), on Linux with systemd, macOS and Windows. `1sec service install --dry-run` shows every step first. The normal Linux service has few rights and sees less; [`--full`](docs/service.md#a-linux-service-that-can-see-and-stop) makes one that can see the whole computer and stop a program. On Windows, `--full` turns on [records of every program start](docs/service.md#windows-every-program-start), so that very short programs are seen too. |
 | Does it watch sign-ins at Okta, Entra or Keycloak? | [Yes](docs/identity.md), once you give it read access. It reports removed second factors and unused accounts and, if you switch it on, sign-ins from a new country with a new device. It is not a login page. |
 | Can it check web requests before my application sees them? | [Yes, through your proxy](docs/web-and-api.md): nginx, Caddy, Traefik or Envoy ask 1-SEC. It only reports until you choose what to refuse. `1sec api list` shows the routes of your application. |
 | What can I show for PCI DSS, HIPAA, SOC 2, NIST CSF or ISO 27001? | `1sec compliance --framework pci` lists [supporting evidence per requirement](docs/host-check.md#see-supporting-evidence-for-a-framework). It is not proof of compliance. |
@@ -83,7 +83,7 @@ These changes are in development. The [v0.7.1 packages](https://github.com/simpl
 | Is a known malicious file on this computer? | Runtime Watcher can compare started programs and watched folders with [your lists of hashes, and with YARA](docs/optional-checks.md#look-for-known-malicious-files) if it is installed. No list is included. |
 | Can my log system or mailbox receive the alerts? | [`alerts.outputs`](docs/connect-your-systems.md#send-alerts-to-a-log-system-siem) sends them to syslog (CEF, LEEF or JSON), Splunk, Elasticsearch, OpenSearch or [by email](docs/connect-your-systems.md#alerts-by-email). |
 | My Linux has no `/var/log/auth.log`. Are sign-ins read? | Yes, from the [systemd journal](docs/connect-your-systems.md#sign-ins-from-the-systemd-journal). |
-| Did somebody connect a USB drive? | Runtime Watcher can [report removable storage](docs/optional-checks.md#report-removable-storage). It does not block it. |
+| Did somebody connect a USB drive? | Runtime Watcher can [report removable storage](docs/optional-checks.md#report-removable-storage). On Linux, `1sec usb block` can [block new USB storage](docs/optional-checks.md#block-new-usb-storage-on-linux). |
 | What is a particular module reporting? | [Open the Modules view](docs/module-status-meaning.md#find-a-module-in-the-terminal) with `1sec dashboard --view modules --once`. Add `--filter runtime_watcher` to check process notifications, polling and file coverage separately. |
 | Which events count as samples? | [Check the input reference](docs/module-status-meaning.md#which-events-count-as-samples) for any built-in. For example, run `1sec modules info cloud_posture`. Module info can also display private settings. |
 | Are any module handlers failing or stuck? | [Read handler activity](docs/module-status-meaning.md#read-handler-activity) in `1sec status` or `1sec dashboard --once --full`. Finished calls include failures. |
@@ -251,7 +251,7 @@ For Kubernetes, [verify the image and set its digest or tag](#kubernetes-helm) b
 | 3 | **IoT & OT Shield** | [Device list and who talks to whom](docs/optional-checks.md#keep-a-list-of-your-devices-and-who-talks-to-them), zones, limits for values of controllers, advisories of device makers, firmware and command evidence. It reports and does not stop an order | 1 |
 | 4 | **Injection Shield** | Injection, traversal, packed objects, template and header attacks and hidden files in [web logs, requests and uploads](docs/web-and-api.md); exceptions for single rules. It needs the web door or your application to refuse a request | 2 |
 | 5 | **Supply Chain Sentinel** | [Packages with known weaknesses, secrets, GitHub build files and container images](docs/project-scan.md), package lists (SBOM) and licences, [signed build provenance](docs/optional-checks.md#verify-signed-build-provenance) with your builder's key. No keyless signing, and it does not tell whether weak code is called | 2 |
-| 6 | **Ransomware Interceptor** | [Watched documents](docs/optional-checks.md#watch-documents-for-encryption), canary files, encryption over network shares, deleted shadow copies, [missing backups](docs/optional-checks.md#get-a-warning-about-old-or-missing-backups); can stop the program if you allow it. It does not bring files back | 2 |
+| 6 | **Ransomware Interceptor** | [Watched documents](docs/optional-checks.md#watch-documents-for-encryption), canary files, encryption over network shares, deleted shadow copies, [missing backups](docs/optional-checks.md#get-a-warning-about-old-or-missing-backups); can stop the program if you allow it (Linux and Windows). As a Linux service it needs [`--full`](docs/service.md#a-linux-service-that-can-see-and-stop) for folders in `/home`. It does not bring files back | 2 |
 | 7 | **Auth Fortress** | Guessed and stolen sign-ins on servers, [Okta, Keycloak and Entra](docs/identity.md), second factors, sessions, tokens, Windows domain attacks; can end sessions after approval at Okta and Keycloak. It is not a login page | 3 |
 | 8 | **Deepfake Shield** | [Fraud in stored mail](docs/optional-checks.md#say-which-mail-names-are-yours), look-alike names, [what a picture or video says about its origin](docs/optional-checks.md#see-what-a-file-says-about-its-origin), rough screening of sound and images that your own program sends to it. It cannot prove that media are real | 3 |
 | 9 | **Identity Fabric Monitor** | [Accounts, groups and administrator roles](docs/identity.md), unused accounts, [accounts that should be gone](docs/optional-checks.md#follow-accounts-after-offboarding), service accounts. It does not verify who a person is | 3 |
@@ -259,7 +259,7 @@ For Kubernetes, [verify the image and set its digest or tag](#kubernetes-helm) b
 | 11 | **AI Agent Containment** | [Hook for Claude Code, Codex and Cursor, gateway for local MCP servers](docs/ai-agents.md), tool rules for each role, pause for an agent, list of MCP servers. It is no sandbox | 4 |
 | 12 | **Data Poisoning Guard** | [Scans model files and datasets](docs/optional-checks.md#check-model-files-and-training-data), signed dataset history, allowed formats and publishers, changes in the answers of a model. It does not find every backdoor in weights | 4 |
 | 13 | **Quantum-Ready Crypto** | [Checks TLS, SSH, certificates and keys](docs/optional-checks.md#check-your-servers-certificates-and-keys), readiness for post-quantum methods, CycloneDX inventory and a plan with dates. It changes nothing | 5 |
-| 14 | **Runtime Watcher** | [Changed files](docs/optional-checks.md#watch-files-for-changes), [start entries](docs/optional-checks.md#watch-what-starts-by-itself), known malicious files, programs and their parents; on Linux also [kernel checks](docs/optional-checks.md#what-running-programs-ask-the-kernel), on Windows the event logs. macOS gives no live program events | 6 |
+| 14 | **Runtime Watcher** | [Changed files](docs/optional-checks.md#watch-files-for-changes), [start entries](docs/optional-checks.md#watch-what-starts-by-itself), known malicious files, programs and their parents; on Linux also [kernel checks](docs/optional-checks.md#what-running-programs-ask-the-kernel), on Windows the event logs. As a Linux service it needs [`--full`](docs/service.md#a-linux-service-that-can-see-and-stop) for the kernel checks. Programs that end at once are seen with `--full`, and on Linux 6.6 or newer also without it. macOS gives no live program events | 6 |
 | 15 | **Cloud Posture Manager** | [AWS settings](docs/optional-checks.md#read-aws-account-settings), [Kubernetes, Dockerfiles, Docker Compose files and Terraform](docs/deployment-check.md), audit logs of AWS, Azure, Google Cloud and Kubernetes. Settings of Azure and Google accounts are not read, and it certifies nothing | 6 |
 | 16 | **AI Analysis Engine** | Optional [local advisory](docs/local-advisory.md), [direct providers](docs/direct-advisory-systemd.md), [OpenRouter](docs/openrouter-systemd.md) or explicitly selected legacy Gemini. Triage and deep analysis can use different routes. | X |
 | - | **Threat Correlator** | Connects related alerts by source address or reported identity inside one engine. The [0.7.2 development advisory](docs/security-updates/2026-12-28-v0.7.2-coverage.md#correlation) summarizes related findings across addresses for review. | Core |
@@ -308,6 +308,7 @@ The [0.7.2 synthetic checks](docs/security-updates/2026-12-28-v0.7.2-benign-chec
 1sec alerts --json --output f.json Save to file
 
 1sec enforce block 192.0.2.0/28 --for 2h   Block an address or a range for a while
+1sec usb block                   Show what blocking new USB storage on Linux would do; --yes does it
 1sec isolate --for 2h            Show what cutting this computer off the network would do; --yes does it
 1sec restore list FOLDER         Find snapshots and backups of a folder
 1sec check domain NAME --certificates   See who got certificates for your domain
@@ -527,14 +528,14 @@ modules:
   ransomware:
     enabled: true
     settings:
-      canary_dirs: [/srv/shared/documents]  # existing folders, absolute paths
+      canary_dirs: [/srv/shared/documents]  # absolute paths
       canary_state_file: ./data/ransomware-canaries.json
       canary_check_seconds: 5
 ```
 
 The API checks read `method`, `path`, `query`, `headers`, `content_type`, `body` and `authorization` from supplied `api_request` and `http_request` events. They report problems; they do not sit in the request path or reject requests. A field the event does not carry is not checked, and schema rules the checker does not support are logged at start.
 
-Canaries are two decoy files the module creates in each folder. Changing, renaming or deleting one raises a critical `canary_triggered` alert, including changes made while the engine was stopped. On Linux with root, a change is noticed at once and the alert names the program. Elsewhere the files are checked every few seconds and the program is usually unknown. Removing a folder from the list deletes its unchanged canaries.
+Canaries are two decoy files the module creates in each folder. Changing, renaming or deleting one raises a critical `canary_triggered` alert, including changes made while the engine was stopped. On Linux with root, a change is noticed at once and the alert names the program. Elsewhere the files are checked every few seconds and the program is usually unknown. A folder that is missing at the start gets its decoys when it is there. Removing a folder from the list deletes its unchanged canaries.
 
 Other optional checks cover threat feeds, device advisories, new processes, signed builds and datasets, Content Credentials, Okta sessions, offboarded accounts, agent roles and AWS settings. See [Optional module checks](docs/optional-checks.md).
 

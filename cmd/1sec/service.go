@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -27,6 +28,7 @@ type servicePlaces struct {
 	name     string // how the system calls the service
 	program  string // the program that the system starts
 	unit     string // the file that describes the service, or ""
+	full     string // the file that gives it more rights, or "" where it has them
 	settings string
 	record   string // serviceRecord, next to the settings
 	data     string
@@ -82,6 +84,7 @@ type serviceManager struct {
 	protect    func(path string) error // makes a folder that only administrators can use
 	open       func(path string) error // lets an administrator delete what the service made
 	hasAccount func(name string) bool
+	audited    func() (bool, error) // Windows records each program start
 	answers    func(base string) bool
 	patience   time.Duration
 	in         io.Reader
@@ -96,7 +99,11 @@ type serviceRecord struct {
 	Service bool   `json:"service"`                  // it is installed now
 	Program string `json:"program_sha256,omitempty"` // only if install copied it
 	Unit    string `json:"unit_sha256,omitempty"`
-	Account bool   `json:"account,omitempty"` // install made the account
+	Full    string `json:"full_sha256,omitempty"` // install --full wrote that file
+	Account bool   `json:"account,omitempty"`     // install made the account
+	// What Windows had before --full, if that was changed.
+	StartsBefore string `json:"program_starts_before,omitempty"` // off
+	LinesBefore  string `json:"command_lines_before,omitempty"`  // none or 0
 }
 
 func (m *serviceManager) at(path string) string {
@@ -163,7 +170,7 @@ func put(path string, source io.Reader, mode os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(file.Name())
+	defer func() { _ = core.RemovePatiently(file.Name()) }()
 	_, err = io.Copy(file, source)
 	if err == nil {
 		err = file.Chmod(mode)
@@ -174,7 +181,7 @@ func put(path string, source io.Reader, mode os.FileMode) error {
 	if err = errors.Join(err, file.Close()); err != nil {
 		return err
 	}
-	return os.Rename(file.Name(), path)
+	return core.RenameOver(file.Name(), path) // a virus scanner likes to read new programs
 }
 
 // writing is a step that replaces a file and can bring the old one back.
@@ -200,7 +207,7 @@ func (m *serviceManager) writing(text, path string, content []byte, mode os.File
 			case changed && existed:
 				_ = put(real, strings.NewReader(string(before)), mode)
 			case changed:
-				_ = os.Remove(real)
+				_ = core.RemovePatiently(real)
 			}
 		},
 	}
@@ -227,7 +234,7 @@ func (m *serviceManager) folder(path string, private bool) serviceStep {
 		},
 		undo: func() {
 			if made {
-				_ = os.Remove(real)
+				_ = core.RemovePatiently(real)
 			}
 		},
 	}
@@ -291,9 +298,9 @@ func (m *serviceManager) programStep(record *serviceRecord, known bool) (*servic
 				return err
 			}
 			defer source.Close()
-			_ = os.Remove(old)
+			_ = core.RemovePatiently(old)
 			if there != "" { // Windows cannot overwrite a program that still ends
-				if err := os.Rename(real, old); err != nil {
+				if err := core.RenameOver(real, old); err != nil {
 					return err
 				}
 				moved = true
@@ -304,10 +311,10 @@ func (m *serviceManager) programStep(record *serviceRecord, known bool) (*servic
 		},
 		undo: func() {
 			if placed {
-				_ = os.Remove(real)
+				_ = core.RemovePatiently(real)
 			}
 			if moved {
-				_ = os.Rename(old, real)
+				_ = core.RenameOver(old, real)
 			}
 		},
 	}, nil
@@ -340,8 +347,167 @@ func (m *serviceManager) unitStep(record *serviceRecord, known bool) (*serviceSt
 	}
 }
 
-func (m *serviceManager) installPlan(start bool) ([]serviceStep, error) {
+// fullSteps writes the file with more rights, or removes the one that install wrote.
+func (m *serviceManager) fullSteps(record *serviceRecord, full *bool) ([]serviceStep, error) {
+	path := m.system.places().full
+	if m.goos == "windows" {
+		return m.auditSteps(record, full)
+	}
+	if path == "" {
+		if full != nil {
+			return nil, errors.New("--full is for Linux and Windows. On macOS the service is root already, and macOS announces no program starts")
+		}
+		return nil, nil
+	}
+	there, err := fileSum(m.at(path))
+	if err != nil {
+		return nil, err
+	}
+	content := []byte(strings.ReplaceAll(packaging.SystemdFull, "\r", ""))
+	mine := there != "" && there == record.Full
+	want := record.Full != ""
+	if full != nil {
+		want = *full
+	}
+	switch {
+	case there != "" && !mine && full == nil:
+		return nil, nil // a person wrote or changed it
+	case there != "" && !mine && there != sumOf(content):
+		return nil, fmt.Errorf("%s was written or changed by somebody else. Move it away first", path)
+	case want && there == sumOf(content), !want && there == "":
+		record.Full = there
+		return nil, nil
+	case want:
+		record.Full = sumOf(content)
+		return []serviceStep{m.folder(filepath.ToSlash(filepath.Dir(path)), false), m.writing("Let the service see and stop everything:", path, content, 0o644)}, nil
+	}
+	record.Full = ""
+	return []serviceStep{m.deleting("Give the service the small rights again. Delete", path, 0o644)}, nil
+}
+
+const (
+	auditStarts = "/subcategory:{0CCE922B-69AE-11D9-BED3-505054503030}" // Process Creation, the same number in every language
+	auditKey    = `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Audit`
+	auditLines  = "ProcessCreationIncludeCmdLine_Enabled"
+)
+
+// auditSteps lets Windows record each program start with its command line, or
+// puts back what it did before.
+func (m *serviceManager) auditSteps(record *serviceRecord, full *bool) ([]serviceStep, error) {
+	want := record.Full != ""
+	if full != nil {
+		want = *full
+	}
+	system := m.system.(windowsService).system
+	both := func(text, tool string, do, undo []string) serviceStep {
+		step := m.command(text, filepath.Join(system, tool), do...)
+		if undo != nil {
+			step.undo = func() { _, _ = m.run(filepath.Join(system, tool), undo...) }
+		}
+		return step
+	}
+	on, off := []string{"/set", auditStarts, "/success:enable"}, []string{"/set", auditStarts, "/success:disable"}
+	write := func(value string) []string {
+		return []string{"add", auditKey, "/v", auditLines, "/t", "REG_DWORD", "/d", value, "/f"}
+	}
+	before := func(value string) []string {
+		if value == "none" {
+			return []string{"delete", auditKey, "/v", auditLines, "/f"}
+		}
+		return write(value)
+	}
+	var steps []serviceStep
+	if !want {
+		if record.StartsBefore != "" {
+			steps = append(steps, both("Record program starts as before, not at all", "auditpol.exe", off, on))
+		}
+		if record.LinesBefore != "" {
+			steps = append(steps, both("Record command lines as before, not at all", "reg.exe", before(record.LinesBefore), write("1")))
+		}
+		record.Full, record.StartsBefore, record.LinesBefore = "", "", ""
+		return steps, nil
+	}
+	audited, err := m.audited()
+	if err != nil {
+		return nil, fmt.Errorf("Windows does not say what it records: %w", err)
+	}
+	record.Full = "windows"
+	if !audited {
+		record.StartsBefore = "off"
+		steps = append(steps, both("Let Windows record each program start", "auditpol.exe", on, off))
+	}
+	if value := m.recordedLines(system); value != "1" {
+		if record.LinesBefore == "" {
+			record.LinesBefore = value
+		}
+		steps = append(steps, both("With its command line", "reg.exe", write("1"), before(value)))
+	}
+	return steps, nil
+}
+
+var registryNumber = regexp.MustCompile(`REG_DWORD\s+0x([0-9a-fA-F]+)`)
+
+// recordedLines is the value that puts command lines into the records: 1, 0 or none.
+func (m *serviceManager) recordedLines(system string) string {
+	out, err := m.run(filepath.Join(system, "reg.exe"), "query", auditKey, "/v", auditLines)
+	found := registryNumber.FindStringSubmatch(out)
+	switch {
+	case err != nil || found == nil:
+		return "none"
+	case found[1] == "1":
+		return "1"
+	}
+	return "0"
+}
+
+// deleting is a step that removes a file and can bring it back.
+func (m *serviceManager) deleting(text, path string, mode os.FileMode) serviceStep {
+	step := m.writing(text, path, nil, mode)
+	empty := step.do
+	step.do = func() error {
+		if err := empty(); err != nil { // so that the undo knows the old content
+			return err
+		}
+		return core.RemovePatiently(m.at(path))
+	}
+	return step
+}
+
+func (m *serviceManager) remember(record serviceRecord) (serviceStep, error) {
+	data, err := json.Marshal(record)
+	return m.writing("Remember for \"1sec service uninstall\" what was made:", m.system.places().record, append(data, '\n'), 0o600), err
+}
+
+// packagePlan changes only the rights of a service that a package brought.
+func (m *serviceManager) packagePlan(full *bool) ([]serviceStep, error) {
+	record, _, err := m.record()
+	if err != nil {
+		return nil, err
+	}
+	record.Schema = 1
+	steps, err := m.fullSteps(&record, full)
+	if err != nil || len(steps) == 0 {
+		return steps, err
+	}
+	keep, err := m.remember(record)
+	if err != nil {
+		return nil, err
+	}
+	if record == (serviceRecord{Schema: 1}) { // nothing of ours is left
+		keep = m.deleting("Delete", m.system.places().record, 0o600)
+	}
+	steps = append(steps, keep, m.command("Tell systemd", "systemctl", "daemon-reload"))
+	if m.system.state().Running {
+		steps = append(steps, m.command("Start it again with these rights", "systemctl", "restart", systemdName))
+	}
+	return steps, nil
+}
+
+func (m *serviceManager) installPlan(start bool, full *bool) ([]serviceStep, error) {
 	places, now := m.system.places(), m.look()
+	if now.MadeBy == "package" && full != nil {
+		return m.packagePlan(full)
+	}
 	if now.MadeBy == "package" {
 		return nil, errors.New("the 1sec package already brought this service. Start it with: sudo 1sec service start")
 	}
@@ -396,13 +562,18 @@ func (m *serviceManager) installPlan(start bool) ([]serviceStep, error) {
 	if unit != nil {
 		steps = append(steps, *unit)
 	}
-	data, err := json.Marshal(record)
+	rights, err := m.fullSteps(&record, full)
 	if err != nil {
 		return nil, err
 	}
-	steps = append(steps, m.writing("Remember for \"1sec service uninstall\" what was made:", places.record, append(data, '\n'), 0o600))
+	steps = append(steps, rights...)
+	keep, err := m.remember(record)
+	if err != nil {
+		return nil, err
+	}
+	steps = append(steps, keep)
 	check := []string{places.program, "up", "--config", places.settings, "--dry-run", "--quiet", "--no-color"}
-	if places.account != "" {
+	if places.account != "" && record.Full == "" {
 		check = append([]string{"runuser", "-u", places.account, "--"}, check...)
 	}
 	steps = append(steps, m.command("Check the settings", check[0], check[1:]...))
@@ -448,7 +619,7 @@ func (m *serviceManager) uninstallPlan(purge bool) (steps []serviceStep, kept []
 		}
 		if there != sum {
 			steps = append(steps, serviceStep{text: fmt.Sprintf("Keep your changed %s as %s.saved", path, path), do: func() error {
-				return os.Rename(m.at(path), m.at(path)+".saved")
+				return core.RenameOver(m.at(path), m.at(path)+".saved")
 			}})
 			return nil
 		}
@@ -466,8 +637,21 @@ func (m *serviceManager) uninstallPlan(purge bool) (steps []serviceStep, kept []
 			return nil, nil, err
 		}
 	}
+	if places.full != "" {
+		if err := remove(places.full, record.Full, "it"); err != nil {
+			return nil, nil, err
+		}
+	}
 	if m.goos == "linux" {
 		steps = append(steps, m.command("Tell systemd", "systemctl", "daemon-reload"))
+	}
+	if m.goos == "windows" {
+		back := false
+		restore, err := m.auditSteps(&record, &back)
+		if err != nil {
+			return nil, nil, err
+		}
+		steps = append(steps, restore...)
 	}
 	if sum, _ := fileSum(m.at(places.program)); sum != "" && m.goos == "windows" && record.Program != "" && strings.EqualFold(filepath.Clean(m.self), filepath.Clean(m.at(places.program))) {
 		kept = append(kept, places.program+" (it runs this command; delete it afterwards)")
@@ -478,6 +662,9 @@ func (m *serviceManager) uninstallPlan(purge bool) (steps []serviceStep, kept []
 		_ = os.Remove(m.at(places.program) + ".old")
 		if places.unit != "" {
 			_ = os.Remove(m.at(places.unit) + ".new")
+		}
+		if places.full != "" {
+			_ = os.Remove(filepath.Dir(m.at(places.full))) // fails if something is in it
 		}
 		for i := len(places.folders) - 1; i > 0; i-- {
 			_ = os.Remove(m.at(places.folders[i].path)) // fails if something is in it

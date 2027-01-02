@@ -96,6 +96,11 @@ var ownAdvice = map[string][]string{
 		"If not, take the computer off the network now, but leave it on",
 		"Protect the backups first",
 	},
+	"watched_folder_away": {
+		"Check the folder name in the settings, and whether the disk or share is connected",
+		"Check that the account of 1-SEC may read it",
+		"Remove the folder from the settings if it is gone for good",
+	},
 	"tracking_capacity": {
 		"More programs are active than the engine can follow",
 		"Exclude folders of build or test jobs that write very many files",

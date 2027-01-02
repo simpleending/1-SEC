@@ -44,9 +44,13 @@ modules:
         yara_rules: ["/etc/1sec/own.yar"]     # needs yara_program
 ```
 
-The engine compares each started program, each changed file in the watched folders, and each hash that your other tools report. A list has one SHA-256, SHA-1 or MD5 hash on each line and an optional name. The ClamAV forms `hash:size:name` work too. Up to 5 million hashes are read. The engine downloads nothing, so keep the lists up to date yourself and restart the engine after a change.
+The engine compares each started program, each changed file in the watched folders, and each hash that your other tools report. A list has one SHA-256, SHA-1 or MD5 hash on each line and an optional name. The ClamAV forms `hash:size:name` work too. Up to 5 million hashes are read. Keep the lists up to date yourself: for these settings the engine downloads nothing. It notices a changed list within about a minute, without a restart. Write the new list under another name and then rename it. If it cannot be used, a low alert says why, and the last good lists stay in use.
+
+The checksums in your [threat feeds](#match-threat-feeds) count too, also those that the engine downloads. This works without `known_bad_files`, but it needs `process_monitor: true`, as every check of started programs does.
 
 - A listed file raises a critical alert. A YARA match raises a high alert, because rules can be wrong.
+- A file on a threat feed raises a high alert, or a medium one if the feed is older than `stale_after_hours`. It is never stopped or moved, because others wrote the list. If an unchanged file of your system is listed, you get only a note, because then the list is probably wrong. An entry whose end date has passed does not count.
+- A program that already runs when you add its hash is compared at its next start.
 - The program has already started when the engine reads its file. By itself this check only reports.
 - A harmless file is read again only when it changes. A change is noticed also when a program sets the time of the file back. `GET /api/v1/modules` shows how many files were checked, found, skipped and failed.
 - A hash finds only exact copies. One changed byte makes another hash.
@@ -72,7 +76,7 @@ enforcement:
 - Just before the move, the engine opens the file again and compares its identity and checksum. It follows no links and leaves a file that has more than one name. A changed file stays.
 - It never moves files in system folders such as `/usr` (except `/usr/local`), `/etc` and `C:\Windows`, files that a Linux or Homebrew package owns, or files that Microsoft or Apple signed. Replace those with the package manager or a system repair.
 - It stops a program only on Linux and Windows, and only when it can prove that this exact run uses the checked file. A script is not such a program: only its file moves.
-- Files go to `/var/lib/1sec/quarantine`, or `C:\ProgramData\1sec\quarantine`. On another drive the engine makes a checked copy and then removes the file. You can undo a move while the engine runs (`POST /api/v1/enforce/rollback/` with the id of the record); after a restart, move the file back by hand with the path in the record. As long as the hash is on your list, a file that comes back to a watched folder is moved again, and the list is read only at the start. So switch the policy off first (`POST /api/v1/enforce/policies/runtime_watcher/disable`), undo the move, take the hash off the list, and then restart.
+- Files go to `/var/lib/1sec/quarantine`, or `C:\ProgramData\1sec\quarantine`. On another drive the engine makes a checked copy and then removes the file. You can undo a move while the engine runs (`POST /api/v1/enforce/rollback/` with the id of the record); after a restart, move the file back by hand with the path in the record. As long as the hash is on your list, a file that comes back to a watched folder is moved again. So take the hash off the list, wait until `lists_read_at` under `known_bad_files` in `GET /api/v1/modules` is newer, and then undo the move.
 
 ## Match threat feeds
 
@@ -118,7 +122,7 @@ A plain list has one entry per line:
 
 Lines of another kind are counted as unsupported. If more than one line in ten is unusable, the list is refused. Names that everybody uses, such as `google.com`, and very wide ranges are never used, also not from STIX. The engine also leaves out loopback, multicast and broadcast addresses, which every hosts file has. Private addresses such as `192.168.0.0/16` are left out of downloaded lists, but used from your own files, because you may list one on purpose. The status (`GET /api/v1/modules`) counts what was left out and why, as `LeftOutNoComputer`, `LeftOutPrivate` and `LeftOutCommon`. From STIX, the engine uses indicators with an exact comparison of an address, a name or a checksum, also several that are joined with OR, and counts the rest as unsupported.
 
-Fingerprints, certificates and files need the logs of Suricata or Zeek ([Read firewall and network logs](network-logs.md)). Names are compared in DNS lookups, in connections that name the server, and in the TLS and web records of Suricata and Zeek.
+Fingerprints, certificates and files on the network need the logs of Suricata or Zeek ([Read firewall and network logs](network-logs.md)). Checksums are also compared with [the programs that start here](#look-for-known-malicious-files). Names are compared in DNS lookups, in connections that name the server, and in the TLS and web records of Suricata and Zeek.
 
 - A name, address, certificate or file raises a high alert. A JA3 or JA4 match raises a medium alert, because harmless programs can have the same fingerprint. A file that somebody on the internet sends to you also raises a medium alert.
 - A name in a request from the internet to your own server is not compared, because the visitor can write any name.
@@ -431,21 +435,37 @@ modules:
 
 The engine reads the operating system's process list on Linux, Windows and macOS, and sends each new process through the runtime checks.
 
-- A process that starts and ends between two reads is missed, unless you turn on the [Linux process notifications](#optional-linux-process-notifications-in-the-072-candidate) below.
+- A process that starts and ends between two reads is missed, unless the system announces it: on Linux through the [process notifications](#optional-linux-process-notifications-in-the-072-candidate) below, on Windows through [its own records](#short-programs-on-windows). macOS has nothing of this kind. `short_programs` under `process_monitor` in `GET /api/v1/modules` says whether such programs are seen.
 - Without enough permission, some processes have no path or command line. The state then shows `degraded`.
 - Command lines are not published to the event bus. When one contains a known command that deletes backups or wipes disks, only that command is passed to the ransomware module. Alerts hide values that look like secrets. That is best effort: an unlabeled short secret can remain.
 - Above the limit per minute, new processes are counted but not checked. An alert says so, at most once an hour.
 - These alerts never stop a process, because the operating system may have reused its ID.
 
-**With the [Linux service](service.md):** `packaging/systemd/1sec.service` runs the engine as its own user without special rights. It then reads the process list, but not the program path of other users, and the state shows `degraded`. That service also cannot look into the folders of people, so start entries there are not seen and are named in `not_readable`. The process notifications, the check of opened files and the kernel checks below need root or the rights named there, so they are `unavailable` with that service.
+**With the [Linux service](service.md):** `packaging/systemd/1sec.service` runs the engine as its own user without special rights. It then reads the process list, but not the program path of other users, and the state shows `degraded`. That service also cannot look into the folders of people, so start entries there are not seen and are named in `not_readable`. The check of opened files and the kernel checks below need root or the rights named there, so they are `unavailable` with that service. The process notifications work there on Linux 6.6 or newer. With [`1sec service install --full`](service.md#a-linux-service-that-can-see-and-stop) all of them work.
 
 ### Optional Linux process notifications in the 0.7.2 candidate
 
-With the process check on, the engine also asks Linux to announce each program start (the process connector). Set `kernel_process_events: false` in the same settings block to turn this off. It needs root, or the network administration right (`CAP_NET_ADMIN`). The host must support the connector and accept a subscription from the current namespace and account. No additional service or driver is bundled.
+With the process check on, the engine also asks Linux to announce each program start (the process connector). Set `kernel_process_events: false` in the same settings block to turn this off. Before Linux 6.6 it needs root, or the network administration right (`CAP_NET_ADMIN`). The host must support the connector and accept a subscription from the current namespace and account. No additional service or driver is bundled.
 
 The Runtime Watcher evidence under `process_monitor.kernel_events` shows the subscription state, fork, exec and exit counts, stream loss indicators, extra polls and the number of programs inspected. The engine reads each program as soon as Linux announces it, so it also sees short commands and a process that replaces its own program. If the program has already ended, the engine asks for an earlier table read, up to twice a second. A program that ends within a fraction of a millisecond can still be missed. With notifications on, `process_max_events_per_minute` defaults to 6,000. Thread events and repeated execs mean the counters cannot be compared one for one with process starts.
 
 A missing acknowledgement after three seconds, a temporarily unavailable connector or a closed stream leaves ordinary polling in place while the engine reconnects. Retries wait one second at first and at most one minute. A rejected subscription, a missing permission or an unsupported system is not retried. After a gap the state stays `degraded`, even when notifications resume. Look for `unavailable` or `degraded` in the kernel evidence. A loss indicator describes a gap of unknown size. Zero reported losses cannot prove completeness.
+
+### Short programs on Windows
+
+Windows can write a record for each program that starts (4688, in the Security log). Then the engine also sees programs that end at once, with their command line. Each start still counts once, also when you read the group `processes` of [the Windows logs](connect-your-systems.md#the-event-logs-of-windows) too. Windows writes no such records until somebody asks for them:
+
+```powershell
+1sec service install --full          # as administrator; shows the two changes first
+1sec service install --full=false    # puts back what was set before, as uninstall does
+```
+
+Or turn on "Audit Process Creation" and "Include command line in process creation events" in the policy editor yourself. The engine notices within half a minute.
+
+- Administrators can read the command lines in the Security log, and some programs are given a password in that way.
+- The Security log fills faster, so old records are overwritten sooner. Make it larger if you need them.
+- The policy of a domain can set both back. `1sec service status` then says that short programs are not seen.
+- It needs administrator rights. `process_monitor.kernel_events` shows the state: `auditing_off`, `no_rights` or `records_interrupted` in `reason`, and the number of records in `execs`. Set `kernel_process_events: false` to leave the records alone.
 
 ### Who opens password, key and log files
 
@@ -582,7 +602,7 @@ modules:
   ransomware:
     settings:
       encryption_threshold: 10
-      watch_documents: ["/home/anna/Documents", "/srv/shared"]   # existing folders, full paths
+      watch_documents: ["/home/anna/Documents", "/srv/shared"]   # full paths
       watch_documents_skip: ["/srv/shared/build"]                # optional
       stop_program: false                                        # see below
 ```
@@ -597,6 +617,8 @@ The watch is off until you name folders, because it reads parts of private files
 | Windows | At once | Named when the engine sees it with files open that are lost now. Otherwise the alert says that it is unknown, and nothing is stopped |
 | macOS, network folders, older Linux | The folders are compared every few seconds, large ones less often | Unknown |
 
+- **A folder that is missing or closed** does not keep 1-SEC from starting. `1sec config --validate` names it, one medium alert tells you after 30 seconds, and the watch begins by itself when the folder can be read. On Linux and macOS, name a folder inside a mounted disk, not the place where it is mounted: that place stays there, empty, when the disk is away.
+- **As a Linux service** 1-SEC may not look into `/home` or stop a program. `sudo 1sec service install --full` [makes a service that may](service.md#a-linux-service-that-can-see-and-stop). On macOS, `Documents`, `Desktop` and `Downloads` need Full Disk Access.
 - **When it alerts:** critical when one program made `encryption_threshold` files unreadable, or twice as many if the program is unknown. Files that were renamed with an unknown ending but can still be read raise a medium or high alert. Files that were encrypted with a known program such as gpg, or that were overwritten and deleted, raise a medium alert, because people do this on purpose.
 - **What stays quiet:** zip and gzip files, photos, videos, builds, git, database dumps, encrypted copies next to the originals, and Office files that are saved again. Files younger than one hour do not count, so a job that writes a dump, encrypts it and deletes it is no alert.
 - **Limits:** 64 folders, 50,000 subfolders and 250,000 files. Files over the limit are judged by their ending only. `evidence.documents` shows how many files are known, over the limit, unreadable or only in the cloud, and whether changes were missed.
@@ -627,9 +649,9 @@ full_audit:failure = none
 full_audit:facility = local5
 ```
 
-- **Windows:** event 5145 from the event log reader, if you named its group `shares`. Windows writes this event only when the policy "Audit Detailed File Share" is on.
+- **Windows:** event 5145 from the event log reader, if you named its group `shares`. Windows writes this event only when the policy "Audit Detailed File Share" is on. It does not say the new name of a renamed file. So also name the folder of the share in `watch_documents`, or an attack that renames the files is missed.
 
-An alert is raised when one user at one address gives three files the ending of a known ransomware family, or replaces ten files by files with another unknown ending. If files keep their names, only `watch_documents` on the file server can see it. Then that alert also names the address and the user.
+An alert is raised when one user at one address gives three files the ending of a known ransomware family, or replaces ten files by files with another unknown ending. If files keep their names, or are renamed on a Windows server, only `watch_documents` on the file server can see it. Then that alert also names the address and the user.
 
 ```yaml
 modules:
@@ -686,13 +708,31 @@ modules:
 
 - The alert names the maker, the product and a hash of the serial number. The serial number itself is not stored.
 - Severity is Low. When `usb_allowed` has entries, devices that are not on it are Medium. To allow a device, copy the `allow_as` value of its alert. An entry without the serial hash allows every device of that model. `serial:HASH` allows one serial number.
-- It only watches. It reads no file on the device and blocks nothing.
+- It only watches. It reads no file on the device and blocks nothing. To block new storage on Linux, see [below](#block-new-usb-storage-on-linux).
 - Devices that were connected when the engine started are not reported. It checks every 5 seconds, so a very short connection can be missed. A change to these settings needs a restart.
 - **Linux:** read from `/sys`. No rights are needed.
 - **Windows:** drives with a letter. Maker and product are the names the drive reports.
 - **macOS:** new local volumes under `/Volumes`. Only the volume name is known, so `allow_as` is `volume:NAME`, and any device with that name passes. A disk image you open can be reported too; downloaded ones are skipped.
 - A device can report any maker, product and serial number. The list keeps out noise, not an attacker who copies them.
 - At most 30 alerts an hour. The rest are counted in `usb_watch` in the Runtime Watcher evidence.
+
+### Block new USB storage on Linux
+
+A person can keep new USB storage from being used. No alert and no response rule can do this.
+
+```bash
+1sec usb                  # what is connected now, and whether new storage is blocked
+1sec usb block            # shows what would happen, changes nothing
+sudo 1sec usb block --yes --config /etc/1sec/config.yaml
+sudo 1sec usb allow       # ends the block
+```
+
+- USB sticks, USB disks and card readers that are connected later get no disk, also after a restart. Keyboards, printers and network adapters keep working. Phones and cameras that show their files in another way are not blocked.
+- What is connected when you start the block stays allowed, also when you plug it in again. So unplug first what should not be allowed, and leave the disk with your backups connected. To allow one more device later, end the block, connect everything that you want to keep, and block again. A device without a usable serial number allows every device of its model.
+- It does nothing while `enforcement.dry_run` is on.
+- 1-SEC writes one rule for udev, `/etc/udev/rules.d/10-1sec-usb-storage.rules`. So the block also holds while 1-SEC does not run, and it stays when you remove 1-SEC. Run `1sec usb allow` before that, or delete the file and restart.
+- Linux can see such a disk for a moment before the rule switches it off. A device can lie about its name and number, and somebody with root rights can end the block.
+- **Windows** has its own switch: the policy "All Removable Storage classes: Deny all access" under Computer Configuration, Administrative Templates, System, Removable Storage Access. 1-SEC does not change it. On a **Mac**, device management can block external disks.
 
 ## Accept only fixed JSON choices on a route
 

@@ -84,7 +84,7 @@ func TestSecondCommandsInBash(t *testing.T) {
 		"exposure update --import ":          "",
 		"scan project --allow-licenses MIT,": "",
 		"service ":                           "install uninstall start stop status",
-		"service install --":                 "--yes --dry-run --no-start",
+		"service install --":                 "--yes --dry-run --no-start --full",
 		"service uninstall --p":              "--purge",
 		"exposure --exp":                     "--explain",
 	} {

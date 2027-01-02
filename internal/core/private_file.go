@@ -44,7 +44,7 @@ func WritePrivateFile(path string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	if err = renameOver(temp, path); err == nil {
+	if err = RenameOver(temp, path); err == nil {
 		return syncAuditDirectory(filepath.Dir(path))
 	}
 	if old != nil { // for example one file mounted into a container
@@ -53,13 +53,27 @@ func WritePrivateFile(path string, data []byte) error {
 	return err
 }
 
-// renameOver puts temp in the place of path. On Windows an open reader, such as
+// RenameOver puts temp in the place of path. On Windows an open reader, such as
 // a virus scanner, blocks the change for as long as it reads. On Linux trying
 // again does not help.
-func renameOver(temp, path string) error {
+func RenameOver(temp, path string) error {
+	return patiently(func() error { return os.Rename(temp, path) })
+}
+
+// RemovePatiently removes a file that a virus scanner may be reading.
+func RemovePatiently(path string) error {
+	return patiently(func() error {
+		if err := os.Remove(path); !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return nil
+	})
+}
+
+func patiently(change func() error) error {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		err := os.Rename(temp, path)
+		err := change()
 		if err == nil || runtime.GOOS != "windows" || time.Now().After(deadline) {
 			return err
 		}
