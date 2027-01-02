@@ -144,7 +144,7 @@ func suricataDNS(s *sensorState, r record) ([]*core.SecurityEvent, bool) {
 		first, _ := q[0].(map[string]any)
 		name, kind = record(first).text("rrname"), record(first).text("rrtype")
 	}
-	name = sensorName(name)
+	name = lookupName(name)
 	answer := d.text("rcode")
 	switch d.text("type") {
 	case "query", "request":

@@ -212,6 +212,39 @@ func TestZeekRecords(t *testing.T) {
 }
 
 // The certificate and the handshake come from two files, in any order.
+// Tunnels put raw bytes into names. A name that is only strange stays out.
+func TestLookupNameWithRawBytes(t *testing.T) {
+	long := strings.Repeat(`\xBC`, 200) + ".t.tunnel.example"
+	for name, want := range map[string]string{
+		"Shop.Example.":                    "shop.example",
+		`0a\xbc\xFDz.t.tunnel.example`:     "0abcfdz.t.tunnel.example",
+		`0a\xbc "\xfd\\.t.tunnel.example`:  "0abcfd.t.tunnel.example",
+		"Anna's iPhone._device-info.local": "",
+		`<script>.example`:                 "",
+		"":                                 "",
+	} {
+		if got := lookupName(name); got != want {
+			t.Errorf("%q: %q, want %q", name, got, want)
+		}
+	}
+	if got := lookupName(long); len(got) != 253 || !strings.HasSuffix(got, "bcbc.t.tunnel.example") {
+		t.Errorf("%d %q", len(got), got)
+	}
+	for kind, line := range map[string]string{
+		"zeek":     `{"id.orig_h":"10.0.0.5","id.orig_p":4000,"id.resp_h":"10.0.0.1","id.resp_p":53,"proto":"udp","query":"0a\\xbc\\xfd.t.tunnel.example","qtype_name":"NULL"}`,
+		"suricata": `{"event_type":"dns","src_ip":"10.0.0.5","src_port":4000,"dest_ip":"10.0.0.1","dest_port":53,"proto":"UDP","dns":{"type":"query","rrname":"0a\\xbc\\xfd.t.tunnel.example","rrtype":"NULL"}}`,
+	} {
+		read := NewSuricataCollector("", "").read
+		if kind == "zeek" {
+			read = NewZeekCollector("", "").file("dns.log").read
+		}
+		events, ok := read(line, zerolog.Nop())
+		if !ok || len(events) != 1 || events[0].Details["domain"] != "0abcfd.t.tunnel.example" || events[0].Details["query_type"] != "NULL" {
+			t.Errorf("%s: %v %v", kind, events, ok)
+		}
+	}
+}
+
 func TestZeekCertificateFindsItsServer(t *testing.T) {
 	after := time.Now().Add(49 * time.Hour).Unix()
 	cert := fmt.Sprintf(`{"ts":%d,"fingerprint":"%s","certificate.version":3,"certificate.serial":"01","certificate.subject":"CN=nas.home","certificate.issuer":"CN=nas.home","certificate.not_valid_before":1.6e9,"certificate.not_valid_after":%d.0,"certificate.key_alg":"rsaEncryption","certificate.sig_alg":"sha256WithRSAEncryption","certificate.key_type":"rsa","certificate.key_length":2048}`, time.Now().Unix(), sumA, after)

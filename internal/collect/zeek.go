@@ -165,7 +165,7 @@ func zeekDNS(s *sensorState, r record) ([]*core.SecurityEvent, bool) {
 	if !ok {
 		return nil, false
 	}
-	name := sensorName(r.text("query"))
+	name := lookupName(r.text("query"))
 	if name == "" {
 		return nil, true
 	}

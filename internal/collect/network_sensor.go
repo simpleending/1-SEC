@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -235,6 +236,24 @@ func sensorName(name string) string {
 		return ""
 	}
 	return name
+}
+
+var nameByte = regexp.MustCompile(`\\x([0-9a-f]{2})`)
+
+// lookupName is the name of a lookup. A tunnel packs raw bytes into the name, and
+// both programs write such a byte as \xbc. They stay as letters and digits, so
+// that the name is still seen as long and random. The end says whose name it is.
+func lookupName(name string) string {
+	if plain := nameByte.ReplaceAllString(strings.ToLower(name), "$1"); len(plain) < len(name) {
+		name = strings.Map(func(r rune) rune {
+			if r <= ' ' || r >= 0x7f || strings.ContainsRune(`"'<>\/`, r) {
+				return -1
+			}
+			return r
+		}, plain)
+		name = name[max(0, len(name)-253):]
+	}
+	return sensorName(name)
 }
 
 // certificate reports one server certificate once a day. The age and the kind of

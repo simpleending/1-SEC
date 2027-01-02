@@ -29,6 +29,7 @@ part SURICATA_IMAGE, iodine and tshark.
 """
 import datetime
 import http.server
+import json
 import os
 import signal
 import socket
@@ -242,10 +243,16 @@ event http_request(c: connection, method: string, original_URI: string, unescape
     return folder
 
 
-def netflow(version):
+def netflow(version, start=True):
     """softflowd on the cable, and the source that reads it."""
-    os.makedirs("/run/softflowd", exist_ok=True)
     port = udp_port()
+    if start:
+        softflowd(version, port)
+    return {"type": "netflow", "listen": f"127.0.0.1:{port}", "senders": ["127.0.0.1"]}
+
+
+def softflowd(version, port):
+    os.makedirs("/run/softflowd", exist_ok=True)
     name = os.path.join(WORK, "softflowd" + version)
     process, log = background("softflowd", "-d", "-i", "lab0", "-v", version, "-n", f"127.0.0.1:{port}", "-p", name + ".pid", "-c", name + ".ctl",
                               *(word for limit in ("maxlife=60", "general=10", "tcp=10", "tcp.rst=5", "tcp.fin=5", "udp=10", "expint=5") for word in ("-t", limit)),
@@ -253,7 +260,6 @@ def netflow(version):
     time.sleep(1)
     if process.poll() is not None:
         raise RuntimeError("softflowd ended: " + text(log)[-800:])
-    return {"type": "netflow", "listen": f"127.0.0.1:{port}", "senders": ["127.0.0.1"]}
 
 
 def sensors():
@@ -363,7 +369,7 @@ def hidden():
         with open(lists[name], "w") as f:
             f.write(mark + "\n")
 
-    sources = {"Suricata": {"type": "suricata", "log_path": suricata8()}, "Zeek": {"type": "zeek", "log_path": zeek()}, "NetFlow": netflow("10")}
+    sources = {"Suricata": {"type": "suricata", "log_path": suricata8()}, "Zeek": {"type": "zeek", "log_path": zeek()}, "NetFlow": netflow("10", start=False)}
     engines = {name: engine("hidden" + str(i), [source]) for i, (name, source) in enumerate(sources.items())}
     for name in lists:
         e = engines[name] = engine("list" + name, [sources["Suricata"]])
@@ -372,6 +378,8 @@ def hidden():
     try:
         for e in engines.values():
             e.start()
+        # It sends the form of its records only now and then, so the engine has to be there first.
+        softflowd("10", sources["NetFlow"]["listen"].rsplit(":", 1)[1])
 
         def person():  # opens a page when it is needed
             for pause in (2, 14, 3, 27, 5, 9, 1, 19, 4, 12, 31, 2, 7):
@@ -418,6 +426,12 @@ def hidden():
             expect_one(f"{name} tunnel", lambda e=engines[name]: [a for a in e.alerts("network_guardian", "dns_tunneling") if "tunnel.example" in a["description"]],
                        "web pages through name lookups", "CRITICAL", 90)
 
+        for name, log in (("Suricata", sources["Suricata"]["log_path"]), ("Zeek", os.path.join(sources["Zeek"]["log_path"], "dns.log"))):
+            shown = [line[:400] for line in text(log).splitlines() if "tunnel" in line]
+            print(f"--- {name}: {len(shown)} lines about the tunnel, such as\n" + "\n".join(shown[-60::20]), flush=True)
+        row = engines["NetFlow"].get("/api/v1/status")["file_source_coverage"]["rows"][0]
+        print(f"--- NetFlow: {json.dumps(row)[:700]}", flush=True)
+
         time.sleep(max(0, 450 - (time.monotonic() - first)))  # a scan within five minutes would be the fast kind
         scan(HERE, SLOW, ",".join(str(20 + 7 * i) for i in range(13, 27)))
         for name in ("Suricata", "Zeek", "NetFlow"):
@@ -453,7 +467,7 @@ def upload():
     threading.Thread(target=sink, daemon=True).start()
     sh("ip", "addr", "add", "192.0.2.1/24", "dev", "lab0")  # another network on the internet
     office("ip", "route", "add", "192.0.2.0/24", "dev", "lab1")
-    sources = {"Suricata": {"type": "suricata", "log_path": suricata8()}, "Zeek": {"type": "zeek", "log_path": zeek()}, "NetFlow": netflow("10")}
+    sources = {"Suricata": {"type": "suricata", "log_path": suricata8()}, "Zeek": {"type": "zeek", "log_path": zeek()}, "NetFlow": netflow("10", start=False)}
     engines = {name: engine("upload" + str(i), [source]) for i, (name, source) in enumerate(sources.items())}
     moved = 0
 
@@ -470,6 +484,8 @@ s.close()
     try:
         for e in engines.values():
             e.start()
+        # It sends the form of its records only now and then, so the engine has to be there first.
+        softflowd("10", sources["NetFlow"]["listen"].rsplit(":", 1)[1])
         browse()
         sh("timedatectl", "set-ntp", "false")
         sh("date", "-s", f"@{int(time.time()) + 90000}")
