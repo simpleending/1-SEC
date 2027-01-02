@@ -15,6 +15,10 @@ concurrency:
 
 jobs:
   mail-and-media:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [mail_media, imap_server]
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -45,10 +49,11 @@ jobs:
           bash tests/real/get.sh "$base/es256_certs.pem" f18a293626ac261b18201e269ee0ed9c10bc30afb3b5c8708bb16e41a05bf040 "$HOME/c2pa/es256_certs.pem"
           bash tests/real/get.sh "$base/es256_private.key" f547ec8dbf24e50b51cf9924e58c250d246ed8844304408a072801fcf70a95d7 "$HOME/c2pa/es256_private.key"
           bash tests/real/get.sh "$base/trust_anchors.pem" a800641aeb9d04c603ba4d20ef676a3da2c243ab8267318356737f7afb189fcf "$HOME/c2pa/trust_anchors.pem"
-      - name: Mail fraud, declared media and look-alike names
-        run: C2PA_SAMPLE="$HOME/c2pa" ONESEC_BIN="$PWD/1sec" /usr/bin/python3 tests/real/mail_media.py
-      - name: A mailbox on a Dovecot server
-        run: ONESEC_BIN="$PWD/1sec" /usr/bin/python3 tests/real/imap_server.py
+      # Mail fraud, declared media and look-alike names, or a mailbox on a Dovecot server.
+      - name: Run the checks
+        env:
+          PART: ${{ matrix.part }}
+        run: C2PA_SAMPLE="$HOME/c2pa" ONESEC_BIN="$PWD/1sec" /usr/bin/python3 "tests/real/$PART.py"
       - name: Mail log
         if: failure()
         run: sudo journalctl --no-pager -u 'postfix*' -t opendkim -t opendmarc -t postfix/smtpd -t postfix/virtual | tail -n 200
