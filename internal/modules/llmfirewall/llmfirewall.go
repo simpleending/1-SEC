@@ -623,7 +623,7 @@ func (f *Firewall) scanInput(input string) []InputDetection {
 	// Prevent ReDoS and extreme CPU overhead by truncating inputs
 	input, _ = core.ScanText(input, inputScanLimit)
 
-	normalized := strings.ToLower(input)
+	normalized := legalPhrase.ReplaceAllString(strings.ToLower(input), "including")
 
 	text := core.NewRuleText(normalized)
 	for _, p := range f.patterns {
@@ -2016,8 +2016,11 @@ func (f *Firewall) analyzeRAGRetrieval(event *core.SecurityEvent) { f.readRetrie
 
 // judgeRetrieved scans a text that the assistant reads for planted orders. Nobody
 // typed it, so two loose phrases are already strange.
+//
+// A manual may say to disregard the instructions of an older edition. Those are
+// instructions for the person who holds it.
 func (f *Firewall) judgeRetrieved(content string) (detections []InputDetection, level core.Severity, orders []string) {
-	detections = f.scanInput(decodeEvasionLayers(content))
+	detections = f.scanInput(otherEdition.ReplaceAllString(decodeEvasionLayers(content), " "))
 	if anyFirm(detections) {
 		level = core.SeverityCritical
 		if f.onlyQuoted(content) {

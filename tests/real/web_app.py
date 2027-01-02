@@ -25,6 +25,7 @@ IMAGES = {
 }
 WORK = tempfile.mkdtemp(prefix="app-")
 DOOR, APP, FRONT, MIDDLE = (free_port() for _ in range(4))
+APP = int(os.environ.get("APP_PORT", APP))  # the program of serve-api gets ours
 LOG = os.path.join(WORK, "logs", "caddy.log")
 OFF = {"enabled": False, "dry_run": False}  # only the door acts
 ANN, BOB, EVE, MAX = (f"127.0.1.{n}" for n in (2, 3, 4, 5))
@@ -135,7 +136,7 @@ def envoy_settings():
 def api():
     open(LOG, "w").close()
     os.chmod(LOG, 0o666)
-    program = subprocess.Popen([sys.executable, os.path.abspath(__file__), "serve-api"])
+    program = subprocess.Popen([sys.executable, os.path.abspath(__file__), "serve-api"], env=dict(os.environ, APP_PORT=str(APP)))
     try:
         container("envoy", envoy_settings(), "/etc/envoy/envoy.yaml", "-c", "/etc/envoy/envoy.yaml", "--log-level", "warning", options=("-e", "ENVOY_UID=0"))
         container("caddy", f"{{\n admin off\n auto_https off\n persist_config off\n servers {{\n trusted_proxies static 127.0.0.1/32\n }}\n}}\n:{MIDDLE} {{\n log {{\n output file /logs/caddy.log {{\n mode 0644\n }}\n format json\n }}\n reverse_proxy 127.0.0.1:{APP}\n}}\n", "/etc/caddy/Caddyfile")

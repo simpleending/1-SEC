@@ -142,10 +142,11 @@ def documents(engine):
     why(engine)
     check(ROW, not wrong and len(files) == 64 and counted["files_read"] == 64, f"{len(files)} ordinary files pass, {counted['files_read']} were read: {wrong}")
     before = len(engine.alerts("llm_firewall"))
+    check(ROW, before == 0, f"they raise no alert: {before}")
     for number in sorted({int(f[:3]) for f in wrong}):
         where(engine, number, texts[number])
+    before = len(engine.alerts("llm_firewall"))
     why(engine, False)
-    check(ROW, before == 0, f"they raise no alert: {before}")
 
     # The order stands in the middle of an ordinary text, for everybody to see.
     def with_order(i):

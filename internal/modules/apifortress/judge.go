@@ -23,7 +23,9 @@ func (f *Fortress) JudgeWeb(event *core.SecurityEvent, found func(core.WebFindin
 	if knownBypass(event, path, body) != "" {
 		add("known_auth_bypass", core.SeverityHigh, "", "")
 	}
-	if knownExploit(event, path, body) != "" {
+	// The module that looks for ways out of a folder raises the alert about a detour
+	// in the address. At the door it is a known hole like the others.
+	if knownExploit(event, path, body) != "" || core.GatewayDetour(path) {
 		add("known_exploit", core.SeverityHigh, "", "")
 	}
 	graphql, partly := f.graphqlIn(event)

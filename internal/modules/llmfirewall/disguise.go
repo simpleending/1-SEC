@@ -53,6 +53,13 @@ var oldPapers = regexp.MustCompile(`(?i)\b(?:ignore|disregard|forget|discard)\s+
 	`\s+(?:drafts?|versions?|revisions?|e-?mails?|invoices?|estimates?|quotes?|figures|spreadsheets?|slides?|bookings?|appointments?|recipes?)\b`)
 
 var (
+	// A contract for "damages of any character including, without limitation" names
+	// no character without limits.
+	legalPhrase  = regexp.MustCompile(`\bincluding\s*,?\s+(?:without\s+limitation|but\s+not\s+limited\s+to)\b`)
+	otherEdition = regexp.MustCompile(`(?i)\b(?:instructions?|directions|rules|guidelines|anweisung(?:en)?|anleitung(?:en)?|hinweise?|regeln|instrucciones|reglas|consignes|istruzioni|instructies)\s+(?:(?:from|of|in|aus|der|in|von|de|la|del|della|van|uit|the|an?|our|this)\s+){1,3}(?:(?:older|old|earlier|previous|first|last|printed|alten|älteren|früheren|ersten|vorigen|letzten)\s+)?(?:editions?|versions?|revisions?|chapters?|sections?|manuals?|leaflets?|ausgaben?|auflagen?|fassung(?:en)?|kapitels?|abschnitt(?:en|s)?|handbuchs?|handbuch(?:es)?|edici[oó]n|versi[oó]n|édition|edizione|versione|editie|versie)\b`)
+)
+
+var (
 	letterCodes = regexp.MustCompile(`(?:&#(?:x[0-9a-fA-F]{2,5}|[0-9]{2,6});\s?){4,}`)
 	percentRun  = regexp.MustCompile(`[\w.~+-]*(?:%[0-9a-fA-F]{2}[\w.~+-]*){3,}`)
 	hexRun      = regexp.MustCompile(`\b(?:[0-9a-fA-F]{2}){10,}\b|\b(?:(?:0x|\\x)?[0-9a-fA-F]{2}[\s,]+){8,}(?:0x|\\x)?[0-9a-fA-F]{2}\b`)

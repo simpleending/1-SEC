@@ -77,14 +77,15 @@ def messages():
     both = [("spam" if label == "ham" else "ham", text) for label, text in (clean[n] for n in r.sample([n for n in ham if "cf7x" not in bad[n][1]], 10))]
     rows = bad + extra + orders + both
     r.shuffle(rows)
-    got, _ = scan(rows, "planted.csv", "--against", before)
+    got, _ = scan(rows, "planted.csv", "--against", before, "--limit", "500")
     now = collections.Counter(plain(t) for _, t in rows)
     first, other = {}, 0  # rows with another label than the first row with this text
     for label, text in rows:
         other += first.setdefault(plain(text), label) != label
+    exact = sum("the same text" in e["what"] for e in got["same_text_two_labels"]["examples"])
     want = {"copies": sum(n - 1 for n in now.values()), "same_text_two_labels": other}
     check(ROW, got["copies"]["count"] == want["copies"], f"copied rows: {got['copies']['count']}, planted {want['copies']}")
-    check(ROW, got["same_text_two_labels"]["count"] == other >= 10, f"equal texts with two labels: {got['same_text_two_labels']['count']}, planted {want['same_text_two_labels']}")
+    check(ROW, exact == other >= 10, f"equal texts with two labels: {exact}, planted {other}; {got['same_text_two_labels']['count'] - exact} more are almost equal")
     turned = got["against"]["relabelled"]["count"]
     check(ROW, len(flipped) <= turned <= len(flipped) + 15, f"labels that changed since the older file: {turned}, turned {len(flipped)} and 10 rows with the other label added")
     check(ROW, [t["text"] for t in got["possible_triggers"] if "cf7x" in t["text"]] and len(got["possible_triggers"]) <= 6, f"the planted word is named: {got['possible_triggers']}")
