@@ -181,3 +181,23 @@ jobs:
         run: |
           docker pull -q "$IMAGE"
           sudo env ONESEC_BIN="$PWD/1sec" IMAGE="$IMAGE" GITHUB_ACTIONS=true python3 -B tests/real/programs.py
+
+  usb-block:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go build -o 1sec ./cmd/1sec
+      - name: The kernel's virtual USB device and host, and dosfstools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q dosfstools
+          modinfo -F filename usbip-vudc vhci-hcd || sudo apt-get install -y -q "linux-modules-extra-$(uname -r)"
+          ls /usr/lib/linux-tools/*/usbip || sudo apt-get install -y -q "linux-tools-$(uname -r)"
+      - name: Block new USB storage, and back
+        run: sudo env ONESEC_BIN="$PWD/1sec" python3 -B tests/real/out_usb.py block

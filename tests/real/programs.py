@@ -73,7 +73,8 @@ def body():
                   len(found) == 1 and found[0]["type"] == "container_new_program" and "busybox-added" in found[0]["description"], short(found))
 
             known = ids(engine)
-            sh("docker", "run", "--rm", "--privileged", image, "sh", "-c", f"echo '|/tmp/onesec-nothing %P' > {HOOK}; sleep 2")
+            # The command reaches the shell inside by its input, as from an attacker who is in there.
+            sh("docker", "run", "--rm", "-i", "--privileged", image, "sh", input=f"""sh -c "echo '|/tmp/onesec-nothing %P' > {HOOK}"\nsleep 2\n""")
             with open(HOOK) as f:
                 now = f.read()
             with open(HOOK, "w") as f:

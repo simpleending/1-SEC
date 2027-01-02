@@ -40,7 +40,7 @@ _1sec_completions() {
     COMPREPLY=()
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    commands="up stop status alerts scan modules config check rules service compliance api update uninstall logs events export profile dashboard agent agents agent-hook mcp-gateway mcp incidents devices ask protect console init docker correlator threats rust exposure enforce isolate restore collect archive audit-collector self-test completions version setup doctor help"
+    commands="up stop status alerts scan modules config check rules service compliance api update uninstall logs events export profile dashboard agent agents agent-hook mcp-gateway mcp incidents devices ask protect console init docker correlator threats rust exposure enforce usb isolate restore collect archive audit-collector self-test completions version setup doctor help"
 
     if [[ "${COMP_WORDS[1]}" == status && COMP_CWORD -gt 1 ]]; then
         case "${prev}" in
@@ -88,6 +88,10 @@ _1sec_completions() {
     if [[ "${COMP_WORDS[1]}" == restore && COMP_CWORD -gt 2 ]]; then
         if [[ "${cur}" != -* ]]; then COMPREPLY=( $(compgen -d -- "${cur}") ); return 0; fi
         COMPREPLY=( $(compgen -W "--copy --before --alert --to --with --repo --config --profile --host --port --api-key --timeout" -- "${cur}") )
+        return 0
+    fi
+    if [[ "${COMP_WORDS[1]}" == usb && COMP_CWORD -gt 1 ]]; then
+        COMPREPLY=( $(compgen -W "status block allow --yes --config" -- "${cur}") )
         return 0
     fi
     if [[ "${COMP_WORDS[1]}" == isolate && COMP_CWORD -gt 1 ]]; then
@@ -329,6 +333,7 @@ _1sec() {
         'api:List the routes of your application and check its OpenAPI file'
         'ask:Search alerts and events with a question in your own words'
         'restore:Get files back from copies'
+        'usb:Block new USB storage on Linux'
         'isolate:Cut this computer off the network'
         'devices:See the devices on your network'
         'agents:See and pause AI agents'
@@ -428,6 +433,9 @@ _1sec() {
                     ;;
                 restore)
                     _arguments '2:action:(list preview copy)' '3:folder:_directories' '--copy:ID:' '--before:time:' '--alert:ID:' '--to:folder:_directories' '--with:program:(restic borg)' '--repo:place:' '--config:file:_files' '--profile:value:' '--host:value:' '--port:value:' '--api-key:value:' '--timeout:value:'
+                    ;;
+                usb)
+                    _arguments '2:action:(status block allow)' '--yes' '--config:file:_files'
                     ;;
                 isolate)
                     _arguments '2:action:(status end)' '--for:time:(30m 1h 4h 24h)' '--at-machine' '--from:address:' '--yes' '--config:file:_files'
@@ -560,6 +568,9 @@ complete -c 1sec -n 'contains -- (__fish_nth_token 1) restore' -l alert -x
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) restore' -l to -xa '(__fish_complete_directories)'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) restore' -l with -xa 'restic borg'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) restore' -l repo -x
+complete -c 1sec -n '__fish_use_subcommand' -a usb -d 'Block new USB storage on Linux'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) usb' -xa 'status block allow'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) usb' -l yes
 complete -c 1sec -n '__fish_use_subcommand' -a isolate -d 'Cut this computer off the network'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) isolate' -xa 'status end'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) isolate' -l for -x
@@ -872,6 +883,7 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
         'mcp' = 'Let an AI assistant read alerts'
         'ask' = 'Search alerts and events with a question in your own words'
         'restore' = 'Get files back from copies'
+        'usb' = 'Block new USB storage on Linux'
         'isolate' = 'Cut this computer off the network'
         'devices' = 'See the devices on your network'
         'agents' = 'See and pause AI agents'
@@ -986,6 +998,11 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
             }
             'restore' {
                 @('list', 'preview', 'copy', '--copy', '--before', '--alert', '--to', '--with', '--repo', '--config', '--profile', '--host', '--port', '--api-key', '--timeout') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+                }
+            }
+            'usb' {
+                @('status', 'block', 'allow', '--yes', '--config') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
             }

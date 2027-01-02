@@ -151,6 +151,8 @@ func main() {
 		cmdRestore(args)
 	case "isolate":
 		cmdIsolate(args)
+	case "usb":
+		cmdUSB(args)
 	case "devices":
 		cmdDevices(args)
 	case "mcp-gateway":

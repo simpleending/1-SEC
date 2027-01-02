@@ -2,7 +2,7 @@
 
 Linux (root): the kernel's own virtual USB device (usbip-vudc) exports a mass
 storage gadget, and the kernel's USB host (vhci-hcd) plugs it in. The engine
-sees an ordinary USB disk in /sys.
+sees an ordinary USB disk in /sys. "out_usb.py block" tries "1sec usb block".
 macOS: a real disk image. Only the documented limit applies: the volume name.
 Windows: a virtual disk that is not USB, which must not be reported.
 """
@@ -13,10 +13,11 @@ import os
 import platform
 import secrets
 import subprocess
+import sys
 import tempfile
 import time
 
-from lib import Engine, check, run_row, sh, wait
+from lib import BIN, Engine, check, run_row, sh, wait
 
 SYSTEM = platform.system()
 ROW = "USB-" + {"Linux": "linux", "Darwin": "macos", "Windows": "windows"}[SYSTEM]
@@ -122,7 +123,8 @@ class Stick:
             raise RuntimeError("the disk did not disappear")
 
 
-def linux():
+def sticks():
+    """Two sticks of one model. Nothing is plugged in yet."""
     global USBIP
     release = os.uname().release
     USBIP = (glob.glob(f"/usr/lib/linux-tools/{release}/usbip") + glob.glob("/usr/lib/linux-tools/*/usbip"))[0]
@@ -135,6 +137,62 @@ def linux():
     sh(os.path.join(os.path.dirname(USBIP), "usbipd"), "--device", "-D")
     time.sleep(2)
     print(f"kernel {release}: usbip-vudc gadgets plugged in through vhci-hcd", flush=True)
+    return one, two
+
+
+def block():
+    """1sec usb block: new storage gives no disk, known storage does, and the way back."""
+    one, two = sticks()
+    rule = "/etc/udev/rules.d/10-1sec-usb-storage.rules"
+    settings = os.path.join(WORK, "settings.yaml")
+
+    def usb(*args, dry_run=False):
+        with open(settings, "w") as f:
+            f.write(f"enforcement:\n  enabled: true\n  dry_run: {str(dry_run).lower()}\n")
+        done = sh(BIN, "usb", *args, *(["--config", settings] if args[0] == "block" else []), check_exit=False, env=dict(os.environ, NO_COLOR="1"))
+        print(f"usb {' '.join(args)}: exit {done.returncode}\n{done.stdout}{done.stderr}", flush=True)
+        return done
+
+    def part(stick):
+        """The storage part of a connected stick, as the kernel shows it."""
+        for path in glob.glob("/sys/bus/usb/devices/*/serial"):
+            if read(path) == stick.serial:
+                return [p for p in glob.glob(os.path.dirname(path) + "/*:*/authorized")]
+        return []
+
+    one.plug()
+    usb("block", "--yes", dry_run=True)
+    usb("block")
+    check(f"{ROW}-block-asks", not os.path.exists(rule), "with dry_run on, and without --yes, nothing was written")
+    done = usb("block", "--yes")
+    check(f"{ROW}-block", done.returncode == 0 and os.path.exists(rule) and one.serial in done.stdout, "the rule is there and the plan names the connected stick")
+    sh("udevadm", "trigger", "--action=add", "--subsystem-match=usb")  # as at the start of the system
+    sh("udevadm", "settle")
+    time.sleep(3)
+    check(f"{ROW}-block-keeps-connected", one.disks(), f"the stick that was connected: {one.disks()}")
+    one.unplug()
+    one.plug()
+    check(f"{ROW}-block-keeps-known", one.disks(), f"the same stick, plugged in again: {one.disks()}")
+    sh(USBIP, "attach", "-r", "127.0.0.1", "-d", two.udc)
+    seen = wait(lambda: part(two), 20)
+    time.sleep(12)
+    check(f"{ROW}-block-new", seen and not two.disks() and [read(p) for p in part(two)] == ["0"],
+          f"another stick of the same model: Linux sees {seen}, allowed {[read(p) for p in part(two)]}, disks {two.disks()}")
+    done = usb("status")
+    lines = done.stdout.splitlines()
+    check(f"{ROW}-block-status", "New USB storage is blocked" in done.stdout and any("blocked " in x and two.serial in x for x in lines) and any("works " in x and one.serial in x for x in lines), lines)
+    done = usb("allow")
+    back = wait(two.disks, 40)
+    check(f"{ROW}-allow", done.returncode == 0 and back and not os.path.exists(rule), f"the blocked stick without plugging it in again: {back}")
+    two.unplug()
+    two.plug()
+    check(f"{ROW}-allow-new", two.disks(), f"plugged in again: {two.disks()}")
+    one.unplug()
+    two.unplug()
+
+
+def linux():
+    one, two = sticks()
     folder = os.path.join(WORK, "engine")
     os.makedirs(folder)
 
@@ -293,4 +351,4 @@ def windows():
               f"{len(alerts(engine))} alerts, {status(engine)}. No USB disk can be made on this runner")
 
 
-run_row(ROW, {"Linux": linux, "Darwin": macos, "Windows": windows}[SYSTEM])
+run_row(ROW, block if sys.argv[1:] == ["block"] else {"Linux": linux, "Darwin": macos, "Windows": windows}[SYSTEM])

@@ -308,6 +308,7 @@ The [0.7.2 synthetic checks](docs/security-updates/2026-12-28-v0.7.2-benign-chec
 1sec alerts --json --output f.json Save to file
 
 1sec enforce block 192.0.2.0/28 --for 2h   Block an address or a range for a while
+1sec usb block                   Show what blocking new USB storage on Linux would do; --yes does it
 1sec isolate --for 2h            Show what cutting this computer off the network would do; --yes does it
 1sec restore list FOLDER         Find snapshots and backups of a folder
 1sec check domain NAME --certificates   See who got certificates for your domain

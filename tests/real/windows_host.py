@@ -193,12 +193,16 @@ def script(engine):
     run = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]
     check("the ordinary script ran", "done" in sh(*run, quiet).stdout, "done")
     time.sleep(8)
-    check("an ordinary script stays quiet", not engine.alerts("runtime_watcher"), [(a["type"], a["title"]) for a in engine.alerts("runtime_watcher")])
+    noise = [a for a in engine.alerts("runtime_watcher") if os.path.basename(folder) in json.dumps(a) or "powershell" in json.dumps(a).lower()]
+    check("an ordinary script stays quiet", not noise, [(a["type"], a["title"], a["description"]) for a in noise])
     done = sh(*run, loud, check_exit=False)
     print(f"script: exit {done.returncode} {(done.stdout + done.stderr)[-400:]}", flush=True)
-    wait(lambda: engine.alerts("runtime_watcher"), 20)
+
+    def about():  # the runner starts programs of its own meanwhile
+        return [a for a in engine.alerts("runtime_watcher") if a["type"] == "download_cradle" or os.path.basename(folder) in json.dumps(a)]
+    wait(about, 20)
     time.sleep(6)
-    found = engine.alerts("runtime_watcher")
+    found = about()
     check("the text that Windows wrote down (record 4104) gives one alert", len(found) == 1 and found[0]["type"] == "download_cradle" and found[0]["metadata"].get("runtime_event_type") == "powershell_script",
           [(a["type"], a["severity"], a["title"], a["description"][:300], a.get("metadata")) for a in found])
 

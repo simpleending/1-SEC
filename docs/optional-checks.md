@@ -708,13 +708,31 @@ modules:
 
 - The alert names the maker, the product and a hash of the serial number. The serial number itself is not stored.
 - Severity is Low. When `usb_allowed` has entries, devices that are not on it are Medium. To allow a device, copy the `allow_as` value of its alert. An entry without the serial hash allows every device of that model. `serial:HASH` allows one serial number.
-- It only watches. It reads no file on the device and blocks nothing.
+- It only watches. It reads no file on the device and blocks nothing. To block new storage on Linux, see [below](#block-new-usb-storage-on-linux).
 - Devices that were connected when the engine started are not reported. It checks every 5 seconds, so a very short connection can be missed. A change to these settings needs a restart.
 - **Linux:** read from `/sys`. No rights are needed.
 - **Windows:** drives with a letter. Maker and product are the names the drive reports.
 - **macOS:** new local volumes under `/Volumes`. Only the volume name is known, so `allow_as` is `volume:NAME`, and any device with that name passes. A disk image you open can be reported too; downloaded ones are skipped.
 - A device can report any maker, product and serial number. The list keeps out noise, not an attacker who copies them.
 - At most 30 alerts an hour. The rest are counted in `usb_watch` in the Runtime Watcher evidence.
+
+### Block new USB storage on Linux
+
+A person can keep new USB storage from being used. No alert and no response rule can do this.
+
+```bash
+1sec usb                  # what is connected now, and whether new storage is blocked
+1sec usb block            # shows what would happen, changes nothing
+sudo 1sec usb block --yes --config /etc/1sec/config.yaml
+sudo 1sec usb allow       # ends the block
+```
+
+- USB sticks, USB disks and card readers that are connected later get no disk, also after a restart. Keyboards, printers and network adapters keep working. Phones and cameras that show their files in another way are not blocked.
+- What is connected when you start the block stays allowed, also when you plug it in again. So unplug first what should not be allowed, and leave the disk with your backups connected. To allow one more device later, end the block, connect everything that you want to keep, and block again. A device without a usable serial number allows every device of its model.
+- It does nothing while `enforcement.dry_run` is on.
+- 1-SEC writes one rule for udev, `/etc/udev/rules.d/10-1sec-usb-storage.rules`. So the block also holds while 1-SEC does not run, and it stays when you remove 1-SEC. Run `1sec usb allow` before that, or delete the file and restart.
+- A device can lie about its name and number, and somebody with root rights can end the block.
+- **Windows** has its own switch: the policy "All Removable Storage classes: Deny all access" under Computer Configuration, Administrative Templates, System, Removable Storage Access. 1-SEC does not change it. On a **Mac**, device management can block external disks.
 
 ## Accept only fixed JSON choices on a route
 
