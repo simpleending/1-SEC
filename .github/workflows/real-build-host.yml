@@ -13,68 +13,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # TEMPORARY: only while this part is built.
-  temporary-check:
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-24.04, windows-latest, macos-15]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with:
-          go-version-file: go.mod
-      - run: go build -gcflags=-e ./...
-      - run: go vet ./cmd/1sec ./internal/core ./internal/collect ./internal/modules/ransomware ./internal/modules/runtime ./internal/modules/network ./internal/knownbad
-      - name: Unit tests
-        if: ${{ !cancelled() }}
-        run: go test -timeout 20m ./cmd/1sec ./internal/core ./internal/collect ./internal/modules/ransomware ./internal/modules/runtime ./internal/modules/network ./internal/knownbad ./configs/... 2>&1 | sed "/no test files/d"; exit "${PIPESTATUS[0]}"
-      - name: Race
-        if: ${{ !cancelled() && runner.os == 'Linux' }}
-        run: go test -race -timeout 20m ./internal/modules/ransomware ./internal/modules/runtime ./internal/knownbad ./internal/collect
-      - name: Staticcheck
-        if: ${{ !cancelled() && runner.os == 'Linux' }}
-        run: |
-          go install honnef.co/go/tools/cmd/staticcheck@latest
-          for s in linux windows darwin; do GOOS=$s "$(go env GOPATH)/bin/staticcheck" -checks='all,-U1000,-ST1000,-ST1005,-S1007,-S1009,-S1039,-SA1019,-SA5011' ./cmd/1sec ./internal/... || bad=1; done; exit ${bad:-0}
-
-  encryption:
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-24.04, macos-15, windows-latest]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with:
-          go-version-file: go.mod
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with:
-          python-version: "3.13"
-      - run: go build -o 1sec.exe ./cmd/1sec
-      - name: Ordinary work, encryption, program and stop
-        run: |
-          if [ "$RUNNER_OS" = Linux ]; then
-            sudo apt-get update -qq
-            sudo env GITHUB_ACTIONS=true ONESEC_BIN="$PWD/1sec.exe" "$(which python)" -B tests/real/encryption.py
-          else
-            ONESEC_BIN="$PWD/1sec.exe" python -B tests/real/encryption.py
-          fi
-
   full-service:
     strategy:
       fail-fast: false

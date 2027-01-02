@@ -100,7 +100,9 @@ class Stick:
         return found
 
     def plug(self):
-        sh(USBIP, "attach", "-r", "127.0.0.1", "-d", self.udc)
+        # Just after a detach the virtual device is still busy and refuses.
+        if not wait(lambda: sh(USBIP, "attach", "-r", "127.0.0.1", "-d", self.udc, check_exit=False).returncode == 0, 20, 2):
+            raise RuntimeError(f"{self.udc} cannot be attached")
         if not wait(self.disks, 40):
             raise RuntimeError(f"no disk appeared for {self.udc}: {sh(USBIP, 'port', check_exit=False).stdout}"
                                f" {sh('dmesg', check_exit=False).stdout[-2000:]}")
