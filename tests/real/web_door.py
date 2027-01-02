@@ -23,7 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import graphql
 
-from lib import Engine, check, free_port, run_row, sh, wait
+from lib import BIN, Engine, check, free_port, run_row, sh, wait
 
 ROW = "WEB-DOOR"
 IMAGES = {
@@ -392,6 +392,23 @@ def known_holes(engine):
         check(f"{name}, no alert about them", not found(engine, good), f"{[a['title'] for a in found(engine, good)]}")
 
 
+EDITOR = "%3Cscript%3Edocument.cookie%3C/script%3E"
+
+
+def exceptions(engine):
+    """One field of one page may hold a script. The same text anywhere else is refused."""
+    for i, name in enumerate(IMAGES, 1):
+        port, visitor = PORTS[name]["closed"], f"127.0.{i}.11"
+        pages = {"the page and field of the exception": f"/posts/new?text={EDITOR}", "another field": f"/posts/new?title={EDITOR}", "another page": f"/posts/old?text={EDITOR}",
+                 "another attack in the same field": "/posts/new?text=1%27%20UNION%20SELECT%20username,password%20FROM%20users--"}
+        got = {what: ask(port, target, None, visitor)[0] for what, target in pages.items()}
+        check(f"{name}, an exception opens one field for one kind", list(got.values()) == [200, 403, 403, 403], f"{got}")
+        rows = wait(lambda: (lambda rows: rows if len(rows) >= 3 else None)(found(engine, visitor)), 15) or found(engine, visitor)
+        check(f"{name}, and keeps only that one quiet", len(rows) == 3, f"{[a['description'][:80] for a in rows]}")
+    listed = sh(BIN, "api", "exceptions", "--config", engine.path, "--api-key", engine.key, env=engine.env(), cwd=engine.folder).stdout
+    check("1sec api exceptions counts them", "/posts/new" in listed and str(len(IMAGES)) in listed, listed[-500:])
+
+
 BROWSER = '''
 const script = require("fs").readFileSync(0, "utf8").match(/<script[^>]*>([^]*)<\\/script>/)[1];
 const kept = {};
@@ -475,6 +492,9 @@ def body():
         persons_places_sizes(engine)
     with Engine(MODULES, {"web_door": {**door, "block": [{"path": "/*", "rules": ["known_exploit"]}]}, "enforcement": {"enabled": False, "dry_run": False}}, name="holes") as engine:
         known_holes(engine)
+    open_field = {"exceptions": [{"path": "/posts/new", "parameter": "text", "rules": ["xss"], "until": time.strftime("%Y-%m-%d", time.gmtime(time.time() + 30 * 86400)), "reason": "editors write HTML here"}]}
+    with Engine({**MODULES, "injection_shield": open_field}, {"web_door": {**door, "block": [{"path": "/*", "rules": ["all"]}]}, "enforcement": {"enabled": False, "dry_run": False}}, name="exceptions") as engine:
+        exceptions(engine)
     checks = [{"path": "/members/*"}, {"path": "/search", "after": 3, "per": "1m"}]
     with Engine(MODULES, {"web_door": {**door, "human_check": checks}, "enforcement": {"enabled": False, "dry_run": False}}, name="human") as engine:
         human_check(engine)
