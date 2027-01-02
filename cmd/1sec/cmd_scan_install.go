@@ -287,7 +287,7 @@ func readNeeds(file string) (string, error) {
 		return "", errors.New("it is a web address")
 	}
 	// Look before opening: a named pipe would wait, and can be read only once.
-	info, err := os.Stat(file)
+	info, err := os.Stat(file) // #nosec G703 -- a file that the person names
 	if err != nil || !info.Mode().IsRegular() {
 		return "", errors.New("there is no such file")
 	}
@@ -610,7 +610,7 @@ func copyPlans(from, to string) error {
 }
 
 func readSmall(path string) ([]byte, error) {
-	f, err := os.Open(path)
+	f, err := os.Open(path) // #nosec G703 -- a file that the person names
 	if err != nil {
 		return nil, err
 	}
