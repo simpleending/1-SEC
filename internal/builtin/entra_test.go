@@ -39,6 +39,8 @@ func TestEntraStories(t *testing.T) {
 		story("a new global administrator", "privilege_escalation", role("Global Administrator")),
 		story("a role that can only read", "", role("Global Reader")),
 		story("a sign-in with a leaked password", "MEDIUM provider_warning", entra("auth_success", office, fields{"username": "ana@contoso.com", "user_id": "u-ana", "country": "TH", "client_app": "Browser", "warning": "leaked_password"})),
+		story("a sign-in through an attacker", "HIGH provider_warning", entra("provider_warning", away, fields{"username": "ana@contoso.com", "user_id": "u-ana", "country": "RU", "risk_level": "high", "warning": "attacker_in_the_middle"})),
+		story("a session that may be stolen", "MEDIUM provider_warning", entra("provider_warning", away, fields{"username": "ana@contoso.com", "user_id": "u-ana", "country": "RU", "risk_level": "medium", "warning": "stolen_token"})),
 		story("a code for the broker program", "HIGH device_code_takeover", entra("auth_success", away, fields{"username": "ana@contoso.com", "user_id": "u-ana", "country": "RU", "authentication_protocol": "deviceCode", "app_id": "29d9ed98-a469-4536-ade2-f981bc1d605e"})),
 		story("a code for a television", "", entra("auth_success", office, fields{"username": "ana@contoso.com", "user_id": "u-ana", "country": "TH", "authentication_protocol": "deviceCode", "app_name": "Room Display"})),
 		story("old mail protocol", "MEDIUM legacy_sign_in", signIn(office, "TH", "IMAP4")),

@@ -237,7 +237,7 @@ The engine asks once a minute. It reads sign-ins, sign-outs, token renewals, acc
 
 Microsoft gives the sign-in log to programs only for tenants with a P1 or P2 licence. Without one, 1-SEC reads the audit log alone and the source shows `log_off`.
 
-1. Register an app in your tenant. Give it the **application** permission `AuditLog.Read.All` of Microsoft Graph, which can only read, and grant admin consent.
+1. Register an app in your tenant. Give it the **application** permission `AuditLog.Read.All` of Microsoft Graph, which can only read, and grant admin consent. With a P1 or P2 licence, add `IdentityRiskEvent.Read.All` for what Microsoft finds after a sign-in.
 2. Create a client secret. Set `ENTRA_CLIENT_ID` and `ENTRA_CLIENT_SECRET` in the environment of the engine.
 
 ```yaml
@@ -249,6 +249,16 @@ collectors:
 ```
 
 A change of these settings needs a restart. The engine asks once a minute. It reads sign-ins, device codes, second factors, accounts, passwords, administrator roles, app consents, new app secrets and changes of the domain sign-in. The same alerts appear as for Okta. Microsoft's own risk level counts when your licence shows it.
+
+Three findings of Microsoft have their own `provider_warning`. Most of them appear minutes or hours after the sign-in, so they need the permission `IdentityRiskEvent.Read.All`. Without a P2 licence, Microsoft hides the names of the first two.
+
+| Finding of Microsoft | What it means | Alert |
+|---|---|---|
+| `attackerinTheMiddle` | The person signed in through a fake page that passes everything on | High |
+| `anomalousToken` | A session has unusual marks. This can be wrong | Medium, or High when Microsoft calls the risk high |
+| `leakedCredentials` | The password is known from a leak | Medium |
+
+Each is told once a day for each person. A finding that Microsoft or an administrator already closed gives no alert.
 
 **Exported files.** The `json` collector understands the same records when a file gets one record per line: as Microsoft Graph writes them, or in the form that Azure diagnostic settings send for `SignInLogs`, `NonInteractiveUserSignInLogs` and `AuditLogs`. It also reads whole lists and finished files, see [Cloud and Kubernetes audit logs](connect-your-systems.md#cloud-and-kubernetes-audit-logs). One record gives one event. Daily work and changes that were refused stay in the event list for your own rules and give no alert.
 
@@ -315,19 +325,20 @@ Put finished files into a folder and name it with `whole_files: true`, see [Clou
 
 ## End sessions or stop an account
 
-1-SEC can act at Keycloak or Okta when an alert says that somebody else uses an account. This is off by default and no preset turns it on.
+1-SEC can act at Keycloak, Okta or Microsoft Entra ID when an alert says that somebody else uses an account. This is off by default and no preset turns it on.
 
-| Action | Keycloak | Okta |
-|---|---|---|
-| `end_sessions` | Ends all sessions of the person | Ends the Okta sessions. A session of a single application can go on |
-| `suspend_user` | Turns the account off | Suspends the account |
-| `require_new_password` | Asks for a new password at the next sign-in | Expires the password |
+| Action | Keycloak | Okta | Entra ID |
+|---|---|---|---|
+| `end_sessions` | Ends all sessions of the person | Ends the Okta sessions. A session of a single application can go on | Ends all sessions within some minutes. Not for guests, whose sessions belong to another organization |
+| `suspend_user` | Turns the account off | Suspends the account | Turns the account off |
+| `require_new_password` | Asks for a new password at the next sign-in | Expires the password | Not offered. Entra ID asks for a new password only when somebody sets one first |
 
 An access token that an application already holds works until it expires. Use `end_sessions` together with one of the other two.
 
 1. Create a second client or token for writing. It must not be the one that reads the log.
    - Keycloak: a client with a service account that has `manage-users` and `view-users` of `realm-management`. Set `KEYCLOAK_WRITE_CLIENT_ID` and `KEYCLOAK_WRITE_CLIENT_SECRET`. This role can change every ordinary user of the realm, so keep the secret as safe as an administrator password. This client needs the client scope `kc-admin-api` too, if your realm has it.
    - Okta: a token of an account whose role may only end sessions, suspend users and expire passwords. Set `OKTA_WRITE_API_TOKEN`.
+   - Entra ID: another app registration with the **application** permissions `User.Read.All`, `User.RevokeSessions.All` and `User.EnableDisableAccount.All`. Set `ENTRA_WRITE_CLIENT_ID` and `ENTRA_WRITE_CLIENT_SECRET`. Microsoft does not let such an app turn off most administrators; the history then shows the refusal.
 2. Add the service and the rule:
 
 ```yaml
@@ -337,7 +348,7 @@ enforcement:
   approval_gate:
     enabled: true
   identity_providers:
-    - type: keycloak            # or okta, with address: example.okta.com
+    - type: keycloak            # or okta, with address: example.okta.com; or entra, with the same name of the tenant as in log_path
       address: https://sso.example.com/realms/corp
       protected_users: [emergency-admin]
       max_people_per_hour: 3    # the usual number; at most 50
@@ -361,7 +372,7 @@ These rules always hold:
 - The accounts in `protected_users` and the account of the write access are never changed. 1-SEC asks the service for the current name before it acts. Name your emergency administrator here.
 - At most three persons are changed within an hour. A restart starts a new hour.
 
-1-SEC does not undo these actions. Turn the account on again in Keycloak or Okta. The Okta actions follow the public description of its API and were not run against a live account.
+1-SEC does not undo these actions. Turn the account on again in Keycloak, Okta or Entra ID. An account that comes from your own Active Directory must be turned off there too, or the next synchronization can turn it on again. The Okta and Entra ID actions follow the public description of their API and were not tried with a real account.
 
 ## Accounts and groups on Linux
 

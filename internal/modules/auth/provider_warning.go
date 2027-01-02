@@ -25,6 +25,10 @@ type providerWarning struct {
 var providerWarnings = map[string]providerWarning{
 	"leaked_password": {core.SeverityMedium, "A Leaked Password Was Used",
 		"the password used at this sign-in is known from a public leak. Let the person choose a new one and check that a second factor is on. MITRE ATT&CK T1078."},
+	"attacker_in_the_middle": {core.SeverityHigh, "A Sign-in Went Through An Attacker",
+		"the person signed in through a fake page that passes everything on, so the session is in other hands, also with a second factor. End all sessions and set a new password. Then look at the mail rules and the sign-in methods. MITRE ATT&CK T1557."},
+	"stolen_token": {core.SeverityMedium, "A Session Looks Stolen",
+		"the session has unusual marks, as if somebody uses it at another place. This finding can be wrong. Ask the person, and end all sessions if nobody can explain it. MITRE ATT&CK T1550.004."},
 	"listed_address": {core.SeverityLow, "Request From An Address On A Bad List",
 		"a request came from an address that is known for attacks. Look for a sign-in that worked from it. MITRE ATT&CK T1110."},
 	"risky_user": {core.SeverityMedium, "The Sign-in Service Calls This Person Risky",
@@ -91,8 +95,11 @@ func (f *Fortress) handleProviderWarning(event *core.SecurityEvent) {
 			return
 		}
 	}
+	if kind == "stolen_token" && strings.EqualFold(getStringDetail(event, "risk_level"), "high") {
+		severity = core.SeverityHigh
+	}
 	text, numbers, _ := strings.Cut(w.text, " MITRE ATT&CK ")
-	inWrongHands := kind == "risky_user" || kind == "reported_by_person"
+	inWrongHands := slices.Contains([]string{"risky_user", "reported_by_person", "attacker_in_the_middle", "stolen_token"}, kind)
 	if slices.Contains(takeoverSteps, kind) {
 		if from := f.factors.strangeSignIn(event); from != "" {
 			severity, inWrongHands = core.SeverityHigh, true
@@ -139,6 +146,9 @@ func (w *factorWatch) strangeSignIn(event *core.SecurityEvent) string {
 func (f *Fortress) checkRiskySignIn(event *core.SecurityEvent, username string, stranger bool) {
 	if !strings.EqualFold(getStringDetail(event, "risk_level"), "high") || username == "" {
 		return
+	}
+	if kind := getStringDetail(event, "warning"); kind == "attacker_in_the_middle" || kind == "stolen_token" {
+		return // the warning says why it is risky
 	}
 	severity, more := core.SeverityMedium, ""
 	if stranger {

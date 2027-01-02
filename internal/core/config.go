@@ -357,8 +357,8 @@ func (c CollectorsConfig) Validate() error {
 		if source.ExpectEvery != "" && slices.Contains([]string{"github", "okta", "office365", "aws_posture", "aws_s3", "imap"}, source.Type) {
 			return fmt.Errorf("%s does not work for %s; the engine already reports when its calls fail", setting, source.Type)
 		}
-		if source.CheckpointDir != "" && (source.Type != "nginx" && source.Type != "journald" && !source.firewallJournal() || runtime.GOOS != "linux") && source.Type != "windows_events" {
-			return fmt.Errorf("collectors.sources[%d].checkpoint_dir requires the Linux nginx or journald collector, or firewall without a log_path", i)
+		if source.CheckpointDir != "" && (source.Type != "nginx" && source.Type != "journald" && !source.firewallJournal() || runtime.GOOS != "linux") && source.Type != "windows_events" && source.Type != "macos_signins" {
+			return fmt.Errorf("collectors.sources[%d].checkpoint_dir requires the Linux nginx or journald collector, firewall without a log_path, windows_events or macos_signins", i)
 		}
 		if source.WholeFiles && source.Type != "json" && source.Type != "jsonlog" {
 			return fmt.Errorf("collectors.sources[%d].whole_files works only with the json collector", i)

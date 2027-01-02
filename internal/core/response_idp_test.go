@@ -320,6 +320,9 @@ func TestIdentityActionSettings(t *testing.T) {
 		"from 1 to 50":                   func(e *EnforcementConfig) { e.IdentityProviders[0].PerHour = 51 },
 		"needs enforcement.identity_pro": func(e *EnforcementConfig) { e.IdentityProviders = nil },
 		"approval_gate.enabled: true":    func(e *EnforcementConfig) { e.ApprovalGate.Enabled = false },
+		"does not work at Entra ID": func(e *EnforcementConfig) {
+			e.IdentityProviders[0].Type, e.Policies["auth_fortress"].Actions[0].Action = "entra", "require_new_password"
+		},
 		"cannot skip the approval": func(e *EnforcementConfig) {
 			e.Policies["auth_fortress"].Actions[0].SkipApproval = true
 		},

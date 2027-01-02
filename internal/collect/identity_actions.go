@@ -22,6 +22,7 @@ import (
 func init() {
 	core.IdentityProviderTypes["keycloak"] = newKeycloakActions
 	core.IdentityProviderTypes["okta"] = newOktaActions
+	core.IdentityProviderTypes["entra"] = newEntraActions
 }
 
 type keycloakActions struct{ target, id, secret, tenant string }

@@ -81,9 +81,24 @@ The staff list is a CSV file with titles. The column `person` is the owner. Each
 | macOS | Names and administrators | Everything else |
 | Keycloak | Second factor, password date, administrators, last sign-in while the events are kept | An older sign-in |
 | Okta | Last sign-in, password date, administrators, second factor | Needs a token that may read users and administrator roles |
+| Entra ID | Last successful sign-in, password date, second factor, administrators (also through groups), age of the secrets of your apps, and which of them run out soon | See below |
 | AWS | The credential report: passwords, keys, second factor, last use | Which users are administrators, except root. Needs `iam:GenerateCredentialReport` and `iam:GetCredentialReport` besides `sts:GetCallerIdentity` |
 
-At most 20,000 accounts of a source are listed, and Keycloak and Okta are asked for details of the first 1,000. The output says so when a list is cut. Okta and AWS were tested with their documented answers only, not with a real account.
+At most 20,000 accounts of a source are listed, and Keycloak and Okta are asked for details of the first 1,000. The output says so when a list is cut. Okta, Entra ID and AWS were tested with their documented answers only, not with a real account.
+
+**Entra ID** uses the app of the source `entra`, see [Microsoft Entra ID](identity.md#microsoft-entra-id). Each fact needs its own **application** permission, and all of them only read. Without one, the output names it and the fact is `unknown`.
+
+| Fact | Permission |
+|---|---|
+| Users, password dates | `User.Read.All` |
+| Last sign-in, second factor | `AuditLog.Read.All`, and a P1 or P2 licence |
+| Administrators | `RoleManagement.Read.Directory`, and `GroupMember.ReadBasic.All` for groups |
+| Secrets of apps | `Application.Read.All` |
+
+- Microsoft notes successful sign-ins only since December 2023. For an older account without one, 1-SEC uses the last try, or says `unknown`.
+- A guest has the password and often the second factor in another organization, so both are `unknown`.
+- A role that a person may switch on for some hours counts only while it is on.
+- Rights that an app has without a role are not judged.
 
 The exit code is 1 when a source could not be read. Questions alone do not fail the command.
 
