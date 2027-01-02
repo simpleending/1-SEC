@@ -27,6 +27,7 @@ import (
 //	log_path: "us-east-1,eu-west-1"  (commercial regions to read)
 //	tag: "aws"
 //	unused_rights: false  (true also asks which broad rights nobody uses)
+//	roles: []  (the accounts to read, each through a role in it; see awsPostures)
 //
 // Environment:
 //
@@ -43,6 +44,9 @@ type AWSPostureCollector struct {
 	endpoint string // tests only; the signed Host stays the real one
 
 	unusedRights bool // ask which rights nobody uses; more calls
+
+	role core.AWSRole  // of the one account that this collector reads, or empty
+	turn chan struct{} // shared by the accounts of one source, or nil
 
 	account  string
 	pause    func(context.Context, time.Duration) error
@@ -84,7 +88,9 @@ func NewAWSPostureCollector(target, tag string) *AWSPostureCollector {
 	}
 }
 
-func (c *AWSPostureCollector) Name() string { return "aws_posture:" + c.target }
+func (c *AWSPostureCollector) Name() string {
+	return "aws_posture:" + c.target + ofAccount(c.role)
+}
 
 // pollState is one of unknown, current, overdue, partial, fetch_failed,
 // publish_failed or stopped.
@@ -130,8 +136,11 @@ func (c *AWSPostureCollector) Start(ctx context.Context, bus *core.EventBus, log
 	if err := c.load(); err != nil {
 		return err
 	}
+	if c.role.ARN != "" {
+		logger = logger.With().Str("account", c.role.Account()).Logger()
+	}
 	for _, a := range c.accepted {
-		if a.Expired(time.Now()) {
+		if a.Expired(time.Now()) && (c.role.ARN == "" || a.Account == "" || a.Account == c.role.Account()) {
 			logger.Warn().Str("finding", a.Finding).Str("resource", a.Resource).Str("until", a.Until).Msg("an accepted AWS finding has expired and counts again")
 		}
 	}
@@ -144,7 +153,12 @@ func (c *AWSPostureCollector) Start(ctx context.Context, bus *core.EventBus, log
 		ticker := time.NewTicker(c.interval)
 		defer ticker.Stop()
 		for {
+			leave, ok := takeTurn(ctx, c.turn)
+			if !ok {
+				return
+			}
 			c.poll(ctx, bus.PublishEvent, logger)
+			leave()
 			select {
 			case <-ctx.Done():
 				return
@@ -227,10 +241,21 @@ func (c *AWSPostureCollector) poll(ctx context.Context, publish func(*core.Secur
 		if ctx.Err() != nil {
 			return
 		}
-		logger.Error().Err(err).Msg("AWS posture could not confirm the account; nothing was read")
-		facts := newAWSFacts("", c.regions, observed)
-		facts.note(callIdentity, awsGlobal, err)
-		event := c.snapshotEvent(facts, awsSnapshot{kind: "account", region: awsGlobal, calls: []awsCall{callIdentity}}, nil)
+		what, call := "AWS posture could not confirm the account; nothing was read", callIdentity
+		if roleRefused(err) {
+			what += "; " + roleRefusedHint
+		}
+		var refused *awsCallError
+		if errors.As(err, &refused) && refused.call == callAssumeRole {
+			call = callAssumeRole
+		}
+		logger.Error().Err(err).Msg(what)
+		facts := newAWSFacts(c.role.Account(), c.regions, observed) // the settings say which account a role is in
+		facts.note(call, awsGlobal, err)
+		event := c.snapshotEvent(facts, awsSnapshot{kind: "account", region: awsGlobal, calls: []awsCall{call}}, nil)
+		if c.role.ARN != "" {
+			c.report.Store(c.nothingRead(facts, call))
+		}
 		if err := publish(event); err != nil {
 			state = "publish_failed"
 		}

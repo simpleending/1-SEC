@@ -144,6 +144,9 @@ func (c *AWSPostureCollector) identity(ctx context.Context) (string, error) {
 	if !awsAccountRX.MatchString(out.Account) {
 		return "", awsMissing(callIdentity, "the answer has no valid account ID")
 	}
+	if c.role.ARN != "" && out.Account != c.role.Account() {
+		return "", awsMissing(callIdentity, "the keys of the role belong to another account")
+	}
 	return out.Account, nil
 }
 

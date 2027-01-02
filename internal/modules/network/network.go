@@ -355,8 +355,8 @@ func (g *Guardian) checkFlood(event *core.SecurityEvent) {
 		}
 		g.raiseAlert(event, severity,
 			"Rate Limit Exceeded",
-			fmt.Sprintf("IP %s exceeded rate limit of %d requests/minute",
-				event.SourceIP, g.rateLimiter.maxPerMinute),
+			fmt.Sprintf("IP %s sent more than %d requests in a minute, or more than %d in a second",
+				event.SourceIP, g.rateLimiter.maxPerMinute, g.rateLimiter.burstSize),
 			"rate_limit")
 	}
 

@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/1sec-project/1sec/internal/core"
 )
 
 // awsSignIn finds the keys for AWS in the same places and order as the tools of AWS:
@@ -39,6 +41,9 @@ type awsSignIn struct {
 	client *http.Client // for the addresses on this computer: no proxy
 	sts    *http.Client
 	region string // of the source; the environment comes first
+	// With a role, base signs in first and then asks for the keys of the role.
+	role core.AWSRole
+	base *awsSignIn
 	// Tests only.
 	stsAddress, instanceAddress, taskAddress string
 }
@@ -50,6 +55,7 @@ const (
 	awsFromContainer   = "role of the container"
 	awsFromInstance    = "role of the instance"
 	awsFromProfile     = "keys in a profile"
+	awsFromRole        = "role from the list, asked for with the " // and the way of the base
 )
 
 const (
@@ -79,6 +85,19 @@ func newAWSSignIn(region string) *awsSignIn {
 	}
 }
 
+// as gives a sign-in that takes on the role with the keys of this one.
+func (s *awsSignIn) as(role core.AWSRole) *awsSignIn {
+	return &awsSignIn{now: s.now, sts: s.sts, region: s.region, stsAddress: s.stsAddress, base: s, role: role}
+}
+
+// ofAccount names the account of a role in the name of a collector.
+func ofAccount(role core.AWSRole) string {
+	if role.ARN == "" {
+		return ""
+	}
+	return " (account " + role.Account() + ")"
+}
+
 // keys gives keys that are still good for a while.
 func (s *awsSignIn) keys(ctx context.Context) (awsCredentials, error) {
 	s.mu.Lock()
@@ -103,7 +122,9 @@ func (s *awsSignIn) keys(ctx context.Context) (awsCredentials, error) {
 	if err == nil && !until.IsZero() && !until.After(now) {
 		err = errors.New("the keys for AWS have already ended; is the clock right?")
 	}
-	if ctx.Err() == nil {
+	// A caller repeats what can pass in a moment, so it is not remembered.
+	var refused *awsCallError
+	if ctx.Err() == nil && (good || !errors.As(err, &refused) || !refused.passing()) {
 		s.failed, s.tried = err, now
 	}
 	if err != nil {
@@ -120,6 +141,9 @@ func (s *awsSignIn) keys(ctx context.Context) (awsCredentials, error) {
 // start looks for keys when a source starts. Only what cannot get better by itself
 // is an error; the rest is tried again in each round.
 func (s *awsSignIn) start() error {
+	if s.base != nil {
+		return s.base.start() // one account that refuses must not stop the others
+	}
 	_, err := s.keys(context.Background())
 	if errors.Is(err, errNoAWSKeys) || errors.Is(err, errHalfAWSKey) {
 		return err
@@ -154,6 +178,10 @@ func (c awsCredentials) check() error {
 }
 
 func (s *awsSignIn) find(ctx context.Context) (creds awsCredentials, until time.Time, kind string, err error) {
+	if s.base != nil {
+		creds, until, err = s.withRole(ctx)
+		return creds, until, awsFromRole + s.base.used(), err
+	}
 	creds = awsCredentials{os.Getenv("AWS_ACCESS_KEY_ID"), os.Getenv("AWS_SECRET_ACCESS_KEY"), os.Getenv("AWS_SESSION_TOKEN")}
 	if creds.accessKey != "" || creds.secretKey != "" {
 		if creds.accessKey == "" || creds.secretKey == "" {
@@ -209,38 +237,100 @@ func (s *awsSignIn) withToken(ctx context.Context, file string) (awsCredentials,
 	if err != nil {
 		return awsCredentials{}, none, fmt.Errorf("the file of AWS_WEB_IDENTITY_TOKEN_FILE: %w", err)
 	}
-	region := "us-east-1"
-	for _, name := range []string{os.Getenv("AWS_REGION"), os.Getenv("AWS_DEFAULT_REGION"), s.region} {
-		if list, err := parseAWSRegions(name); err == nil && len(list) == 1 {
-			region = list[0]
-			break
-		}
-	}
 	form := url.Values{"Action": {"AssumeRoleWithWebIdentity"}, "Version": {"2011-06-15"}, "RoleArn": {role}, "RoleSessionName": {session}, "WebIdentityToken": {strings.TrimSpace(string(token))}}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, cmp.Or(s.stsAddress, "https://sts."+region+".amazonaws.com")+"/", strings.NewReader(form.Encode()))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, s.stsURL(s.stsRegion()), strings.NewReader(form.Encode()))
 	if err != nil {
 		return awsCredentials{}, none, err
 	}
+	return s.roleKeys(request, "sts:AssumeRoleWithWebIdentity")
+}
+
+func (s *awsSignIn) stsRegion() string {
+	for _, name := range []string{os.Getenv("AWS_REGION"), os.Getenv("AWS_DEFAULT_REGION"), s.region} {
+		if list, err := parseAWSRegions(name); err == nil && len(list) == 1 {
+			return list[0]
+		}
+	}
+	return "us-east-1"
+}
+
+func (s *awsSignIn) stsURL(region string) string {
+	return cmp.Or(s.stsAddress, "https://sts."+region+".amazonaws.com") + "/"
+}
+
+// roleKeys sends the question for the keys of a role and reads the answer.
+func (s *awsSignIn) roleKeys(request *http.Request, call awsCall) (awsCredentials, time.Time, error) {
+	none := time.Time{}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")
 	data, status, header, err := s.answer(s.sts, request)
 	if err != nil {
-		return awsCredentials{}, none, fmt.Errorf("sts:AssumeRoleWithWebIdentity: %w", err)
+		return awsCredentials{}, none, fmt.Errorf("%s: %w", call, err)
 	}
 	if status != http.StatusOK {
-		return awsCredentials{}, none, &awsCallError{call: "sts:AssumeRoleWithWebIdentity", status: status, code: awsErrorCode(header, data)}
+		return awsCredentials{}, none, &awsCallError{call: call, status: status, code: awsErrorCode(header, data)}
+	}
+	type keys struct {
+		Key    string    `xml:"Credentials>AccessKeyId"`
+		Secret string    `xml:"Credentials>SecretAccessKey"`
+		Token  string    `xml:"Credentials>SessionToken"`
+		Until  time.Time `xml:"Credentials>Expiration"`
 	}
 	var body struct {
-		XMLName xml.Name  `xml:"AssumeRoleWithWebIdentityResponse"`
-		Key     string    `xml:"AssumeRoleWithWebIdentityResult>Credentials>AccessKeyId"`
-		Secret  string    `xml:"AssumeRoleWithWebIdentityResult>Credentials>SecretAccessKey"`
-		Token   string    `xml:"AssumeRoleWithWebIdentityResult>Credentials>SessionToken"`
-		Until   time.Time `xml:"AssumeRoleWithWebIdentityResult>Credentials>Expiration"`
+		Role keys `xml:"AssumeRoleResult"`
+		Web  keys `xml:"AssumeRoleWithWebIdentityResult"`
 	}
-	if xml.Unmarshal(data, &body) != nil || body.Token == "" || body.Until.IsZero() {
-		return awsCredentials{}, none, errors.New("sts:AssumeRoleWithWebIdentity: unreadable response")
+	err = xml.Unmarshal(data, &body)
+	if call == callAssumeRole {
+		body.Web = body.Role
 	}
-	return awsCredentials{body.Key, body.Secret, body.Token}, body.Until, nil
+	if k := body.Web; err == nil && k.Token != "" && !k.Until.IsZero() {
+		return awsCredentials{k.Key, k.Secret, k.Token}, k.Until, nil
+	}
+	return awsCredentials{}, none, fmt.Errorf("%s: unreadable response", call)
 }
+
+// callAssumeRole asks for the keys of a role in the list. It is no reading call,
+// so it does not stand in awsCalls.
+const callAssumeRole awsCall = "sts:AssumeRole"
+
+func (s *awsSignIn) withRole(ctx context.Context) (awsCredentials, time.Time, error) {
+	none := time.Time{}
+	form := url.Values{"Action": {"AssumeRole"}, "Version": {"2011-06-15"}, "RoleArn": {s.role.ARN}, "RoleSessionName": {"1sec"}, "DurationSeconds": {"3600"}}
+	if s.role.ExternalID != "" {
+		form.Set("ExternalId", s.role.ExternalID)
+	}
+	text, region := form.Encode(), s.stsRegion()
+	for again := false; ; again = true {
+		base, err := s.base.keys(ctx)
+		if err != nil {
+			return awsCredentials{}, none, err
+		}
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, s.stsURL(region), strings.NewReader(text))
+		if err != nil {
+			return awsCredentials{}, none, err
+		}
+		request.Host = "sts." + region + ".amazonaws.com"
+		request.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")
+		signAWS(request, []byte(text), base, region, "sts", time.Now())
+		creds, until, err := s.roleKeys(request, callAssumeRole)
+		var refused *awsCallError
+		if !errors.As(err, &refused) || !refused.ended() {
+			return creds, until, err
+		}
+		s.base.forget(base)
+		if next, keyErr := s.base.keys(ctx); again || keyErr != nil || next == base {
+			return creds, until, err
+		}
+	}
+}
+
+// roleRefused is true when AWS did not let the sign-in take on its role.
+func roleRefused(err error) bool {
+	var refused *awsCallError
+	return errors.As(err, &refused) && refused.call == callAssumeRole && refused.denied()
+}
+
+const roleRefusedHint = "the role of this account did not accept 1-SEC; compare its trust policy, the external ID, and the right sts:AssumeRole of the sign-in"
 
 func (s *awsSignIn) answer(client *http.Client, request *http.Request) ([]byte, int, http.Header, error) {
 	response, err := client.Do(request) // #nosec G704 -- AWS, the instance service, or a checked address on this computer

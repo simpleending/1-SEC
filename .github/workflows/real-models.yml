@@ -14,6 +14,32 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  labels:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Get public texts with labels
+        run: |
+          mkdir "$RUNNER_TEMP/labels" && cd "$RUNNER_TEMP/labels"
+          while read -r name sum from; do
+            bash "$GITHUB_WORKSPACE/tests/real/get.sh" "https://raw.githubusercontent.com/$from" "$sum" "$name"
+          done <<'LIST'
+          sms.tsv 7d039a24a6083ed9ef0f806ebad56bbb976e3aeb8de05669173bfdc4996c239d justmarkham/pycon-2016-tutorial/5339710562cc46c4a32a369d63f1e8751a18a54e/data/sms.tsv
+          ag_test.csv 521465c2428ed7f02f8d6db6ffdd4b5447c1c701962353eb2c40d548c3c85699 mhjabreel/CharCnn_Keras/555590db4219b1243abb1918effd6a7425a2d75f/data/ag_news_csv/test.csv
+          banking.csv b06e26ac675513959a63135f11b94ea7786ed02da65db93a5650d8838cbc664b PolyAI-LDN/task-specific-datasets/57ec275d8078af65b7731c2a98be812d844a6d6b/banking_data/train.csv
+          rt.pos 4134882974a28d0c7b5151256f0e33a6169984ee7372c279e673f1114f475d58 dennybritz/cnn-text-classification-tf/18762b459e21d9c70e5c242f8d43fc4e6db37a0d/data/rt-polaritydata/rt-polarity.pos
+          rt.neg 2d11cfbc790f1cd96d78339f41ce53ced1efa83cd22d37d6788fa3fe3d17e2fd dennybritz/cnn-text-classification-tf/18762b459e21d9c70e5c242f8d43fc4e6db37a0d/data/rt-polaritydata/rt-polarity.neg
+          LIST
+      - name: Turn labels and look for them
+        run: |
+          go build -o 1sec ./cmd/1sec
+          ONESEC_BIN="$PWD/1sec" DATASETS="$RUNNER_TEMP/labels" python3 tests/real/dataset_odd.py
   models:
     runs-on: ubuntu-latest
     timeout-minutes: 20

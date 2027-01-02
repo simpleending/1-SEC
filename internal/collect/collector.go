@@ -119,19 +119,14 @@ func (m *Manager) StartAll(ctx context.Context, cfg core.CollectorsConfig, bus *
 			office.useCheckpointDir(cfg.StateDir)
 			c = office
 		case "aws_posture":
-			aws := NewAWSPostureCollector(cc.LogPath, cc.Tag)
-			aws.accepted, aws.unusedRights = cfg.AcceptedFindings, cc.UnusedRights
-			aws.useStateDir(cfg.StateDir)
-			c = aws
+			c = awsPostures(cc, cfg)
 		case "cluster_posture":
 			cluster := NewClusterPostureCollector(cc.LogPath, cc.Tag)
 			cluster.accepted = cfg.AcceptedFindings
 			cluster.useStateDir(cfg.StateDir)
 			c = cluster
 		case "aws_s3":
-			logs := NewAWSLogsCollector(cc.LogPath, cc.Region, cc.Tag)
-			logs.useCheckpointDir(cfg.StateDir)
-			c = logs
+			c = awsLogs(cc, cfg.StateDir)
 		case "mail":
 			mail := NewMailCollector(cc.LogPath, cc.Tag)
 			mail.useCheckpointDir(cfg.StateDir)
@@ -292,6 +287,9 @@ func (m *Manager) RemotePolls() []RemotePoll {
 			out = append(out, RemotePoll{"office365", c.pollState(now)})
 		case *AWSPostureCollector:
 			out = append(out, RemotePoll{"aws_posture", c.pollState(now)})
+		case *awsAccounts:
+			kind, _, _ := strings.Cut(c.name, ":")
+			out = append(out, RemotePoll{kind, c.pollState(now)})
 		case *AWSLogsCollector:
 			out = append(out, RemotePoll{"aws_s3", c.pollState(now)})
 		case *ClusterPostureCollector:
@@ -311,12 +309,20 @@ func (m *Manager) AWSPosture() []AWSPostureReport {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var out []AWSPostureReport
-	for _, c := range m.collectors {
+	add := func(c Collector) {
 		if aws, ok := c.(*AWSPostureCollector); ok {
 			if report := aws.postureReport(time.Now()); report != nil {
 				out = append(out, *report)
 			}
 		}
+	}
+	for _, c := range m.collectors {
+		if several, ok := c.(*awsAccounts); ok {
+			for _, one := range several.all {
+				add(one)
+			}
+		}
+		add(c)
 	}
 	return out
 }

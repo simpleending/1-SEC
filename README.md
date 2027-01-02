@@ -316,7 +316,7 @@ The [0.7.2 synthetic checks](docs/security-updates/2026-12-28-v0.7.2-benign-chec
 1sec scan project . --licenses          Show the licences of the packages
 1sec scan project . --usage             Say where your own source imports the packages with findings
 1sec check services              Check the settings of database and web servers
-1sec check directory SERVER      Check the settings of an Active Directory
+1sec check directory SERVER      Check the settings of an Active Directory; --ordinary adds unused accounts
 
 1sec archive                     Manage historical alert storage (status, ls, restore)
 1sec collect                     Manage local log collectors (auth, nginx, etc.)
@@ -370,7 +370,7 @@ The [0.7.2 synthetic checks](docs/security-updates/2026-12-28-v0.7.2-benign-chec
 1sec agents                      Show AI agent sessions; pause or resume one (0.7.2 development)
 1sec agent-hook --agent codex --print   Show the settings that let an assistant ask 1-SEC first (0.7.2 development)
 1sec mcp-gateway --name files -- CMD    Put a gateway in front of an MCP server (0.7.2 development)
-1sec scan dataset train.csv      List dataset rows to look at (0.7.2 development)
+1sec scan dataset train.csv      List dataset rows to look at; --odd-labels adds doubtful labels (0.7.2 development)
 1sec check --host                Check this computer's security settings, read-only (0.7.2 development)
 1sec compliance --framework nist Supporting evidence per requirement (0.7.2 development)
 1sec doctor --plan               Describe diagnostics without running them

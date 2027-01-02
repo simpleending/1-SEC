@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -63,6 +64,8 @@ type Directory struct {
 	Name   string // the domain, as DC=corp,DC=example
 	Source string
 	Notes  []string
+	// Ordinary adds the checks of accounts that are no administrators.
+	Ordinary bool
 
 	active    bool // it is an Active Directory or a Samba domain
 	child     bool // another domain is the root of the forest
@@ -71,6 +74,8 @@ type Directory struct {
 	names     map[string]string // SID to name
 	domainSID string
 	quota     *int64
+	lateBy    time.Duration // how late the last sign-in can be written; 0: it is not written at all
+	expiry    domainExpiry
 	access    []byte // security descriptor of the domain
 	accessWhy string // why it is missing
 	anonymous *bool  // somebody without an account can read accounts
@@ -82,7 +87,7 @@ func plain(text string) string { return core.PlainText(text, 300) }
 var (
 	accountAttributes = []string{"objectClass", "sAMAccountName", "userAccountControl", "objectSid", "pwdLastSet", "lastLogonTimestamp", "whenCreated", "primaryGroupID", "memberOf", "servicePrincipalName"}
 	groupAttributes   = []string{"objectClass", "sAMAccountName", "objectSid", "memberOf", "groupType"}
-	domainAttributes  = []string{"objectClass", "objectSid", "ms-DS-MachineAccountQuota", "nTSecurityDescriptor"}
+	domainAttributes  = []string{"objectClass", "objectSid", "ms-DS-MachineAccountQuota", "msDS-LogonTimeSyncInterval", "maxPwdAge", "nTSecurityDescriptor"}
 )
 
 // Read asks a server. It only searches.
@@ -157,7 +162,7 @@ func (c *client) anonymous(base string) *bool {
 }
 
 func newDirectory(source string) *Directory {
-	return &Directory{Source: source, groups: map[string]*group{}, names: map[string]string{}, accessWhy: "the server did not give it"}
+	return &Directory{Source: source, groups: map[string]*group{}, names: map[string]string{}, accessWhy: "the server did not give it", lateBy: usualDelay}
 }
 
 // add sorts one entry. It returns false when no more fit.
@@ -189,6 +194,10 @@ func (d *Directory) add(e *Entry) bool {
 		if n, err := strconv.ParseInt(e.text("ms-ds-machineaccountquota"), 10, 64); err == nil {
 			d.quota = &n
 		}
+		if n, err := strconv.ParseInt(e.text("msds-logontimesyncinterval"), 10, 32); err == nil && n >= 0 && n <= 100000 {
+			d.lateBy = time.Duration(n) * day
+		}
+		d.expiry = readExpiry(e.text("maxpwdage"))
 		if v := e.Attrs["ntsecuritydescriptor"]; len(v) > 0 {
 			d.access = v[0]
 		}
@@ -213,6 +222,27 @@ func (d *Directory) add(e *Entry) bool {
 		d.accounts = append(d.accounts, a)
 	}
 	return true
+}
+
+// domainExpiry says whether the policy of the domain lets passwords end.
+type domainExpiry int
+
+const (
+	expiryUnknown domainExpiry = iota
+	expires
+	neverExpires
+)
+
+// readExpiry reads maxPwdAge, a negative count of 100 nanoseconds. Zero and the
+// smallest number mean never.
+func readExpiry(text string) domainExpiry {
+	switch n, err := strconv.ParseInt(text, 10, 64); {
+	case err != nil || n > 0:
+		return expiryUnknown
+	case n == 0 || n == math.MinInt64:
+		return neverExpires
+	}
+	return expires
 }
 
 func (d *Directory) full(what string, limit int) {

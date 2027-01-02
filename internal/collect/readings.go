@@ -62,6 +62,8 @@ func (m *Manager) Readings(cfg core.CollectorsConfig) []core.SourceReading {
 func remoteProblem(c Collector, now time.Time) string {
 	state := "unknown"
 	switch c := c.(type) {
+	case *awsAccounts:
+		return c.problem(now)
 	case *GitHubCollector:
 		state, _ = c.pollState(now)
 	case interface{ pollState(time.Time) string }: // every other one

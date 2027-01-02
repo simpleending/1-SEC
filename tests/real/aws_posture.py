@@ -13,7 +13,8 @@ Two small servers here stand in for what Moto lacks: the report on used rights,
 and the services that give keys to an EC2 machine or a container. The AWS library
 for Python reads both first, so their form is the one that it expects.
 
-Needs: a venv with moto-requirements.txt, the AWS CLI, the test binary of
+Needs: a venv with moto-requirements.txt, the AWS CLI in version 2 (version 1 sent
+the RDS commands to the real AWS in spite of the endpoint), the test binary of
 internal/collect in ONESEC_COLLECT_TEST, the program in ONESEC_BIN, and 123456789012.localhost in
 /etc/hosts (the AWS CLI puts the account in front of the host for S3 Control).
 No AWS account and no real key: everything stays on 127.0.0.1.
@@ -52,7 +53,7 @@ ENV |= {
     "AWS_ENDPOINT_URL": f"http://127.0.0.1:{PORT}", "AWS_ENDPOINT_URL_S3_CONTROL": f"http://localhost:{PORT}",
     "AWS_EC2_METADATA_DISABLED": "true", "AWS_PAGER": "",
     "AWS_CONFIG_FILE": os.devnull, "AWS_SHARED_CREDENTIALS_FILE": os.devnull,
-    "MOTO_ACCOUNT_ID": ACCOUNT, "MOTO_IAM_LOAD_MANAGED_POLICIES": "true",
+    "MOTO_IAM_LOAD_MANAGED_POLICIES": "true",  # with MOTO_ACCOUNT_ID, every role would be in that one account
     "MOTO_EC2_LOAD_DEFAULT_AMIS": "false",  # hundreds of images, each with a snapshot
 }
 os.environ.clear()
@@ -209,6 +210,8 @@ def fill(command, **own):
 
 
 def body():
+    if not aws("aws --version").stdout.startswith("aws-cli/2."):
+        raise RuntimeError("this needs the AWS CLI in version 2")
     log = open(os.path.join(WORK, "moto.log"), "w", encoding="utf-8")
     server = subprocess.Popen([os.path.join(os.path.dirname(sys.executable), "moto_server"), "-H", "127.0.0.1", "-p", str(PORT)], env=ENV, stdout=log, stderr=log)
     try:
@@ -220,6 +223,7 @@ def body():
         if lib.wait(ready, 60) != ACCOUNT:
             raise RuntimeError("Moto did not start")
         log_files()
+        several_accounts()
         made = build()
         rows(made)
     finally:
@@ -245,6 +249,105 @@ def log_files():
     done = subprocess.run([TEST, "-test.run", "^TestAWSLogsAgainstAnImitation$", "-test.v"], env=env, capture_output=True, text=True, timeout=120)
     lib.check("CloudTrail files are read from a bucket, each once", done.returncode == 0 and "--- PASS" in done.stdout, (done.stdout + done.stderr)[-1500:])
     aws("aws s3 rb --force s3://made-up-trail")  # the account check counts buckets
+
+
+SHOP, LAB, CLOSED = "111111111111", "222222222222", "333333333333"
+
+
+class Trust(http.server.BaseHTTPRequestHandler):
+    """sts:AssumeRole that follows the trust policy of the role, as AWS does. Moto
+    keeps the policy but lets everybody in. It also checks the signature with the
+    AWS library for Python."""
+    seen = []
+
+    def log_message(self, *_):
+        pass
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        form = {k: v[0] for k, v in urllib.parse.parse_qs(body.decode()).items()}
+        account, role = form["RoleArn"].split(":")[4], form["RoleArn"].rsplit("/", 1)[1]
+        policy = client_of(account, "iam").get_role(RoleName=role)["Role"]["AssumeRolePolicyDocument"]["Statement"][0]
+        signed = self.signature_is_right(body)
+        good = signed and policy["Principal"]["AWS"] == f"arn:aws:iam::{ACCOUNT}:root" and \
+            policy.get("Condition", {}).get("StringEquals", {}).get("sts:ExternalId") in (None, form.get("ExternalId"))
+        Trust.seen.append((account, signed, good))
+        if good:
+            ask = http.client.HTTPConnection("127.0.0.1", PORT, timeout=20)
+            ask.request("POST", "/", body, {k: v for k, v in self.headers.items()})
+            answer = ask.getresponse()
+            status, data = answer.status, answer.read()
+        else:
+            status, data = 403, b'<ErrorResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><Error><Type>Sender</Type><Code>AccessDenied</Code><Message>not authorized</Message></Error></ErrorResponse>'
+        self.send_response(status)
+        self.send_header("Content-Type", "text/xml")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def signature_is_right(self, body):
+        from botocore.auth import SigV4Auth
+        from botocore.awsrequest import AWSRequest
+        from botocore.credentials import Credentials
+        sent = self.headers["Authorization"]
+        names = sent.split("SignedHeaders=")[1].split(",")[0].split(";")
+        request = AWSRequest("POST", f"https://{self.headers['Host']}/", {n: self.headers[n] for n in names}, body)
+        request.context["timestamp"] = self.headers["X-Amz-Date"]
+        auth = SigV4Auth(Credentials("testing", "testing"), "sts", self.headers["Host"].split(".")[1])
+        return sent.endswith("Signature=" + auth.signature(auth.string_to_sign(request, auth.canonical_request(request)), request))
+
+
+def client_of(account, service):
+    keys = boto3.client("sts").assume_role(RoleArn=f"arn:aws:iam::{account}:role/made-by-the-test", RoleSessionName="test")["Credentials"]
+    return boto3.client(service, aws_access_key_id=keys["AccessKeyId"], aws_secret_access_key=keys["SecretAccessKey"], aws_session_token=keys["SessionToken"])
+
+
+def several_accounts():
+    """Three accounts with one reader role each. The third wants another external ID."""
+    words = {SHOP: "made-up-word-1", LAB: None, CLOSED: "made-up-word-3"}
+    day, now = time.strftime("%Y/%m/%d", time.gmtime()), time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    for account, word in words.items():
+        more = {"Condition": {"StringEquals": {"sts:ExternalId": word}}} if word else {}
+        iam, s3 = client_of(account, "iam"), client_of(account, "s3")
+        iam.create_role(RoleName="1sec-reader", AssumeRolePolicyDocument=trust({"AWS": f"arn:aws:iam::{ACCOUNT}:root"}, **more))
+        iam.create_user(UserName="ana")  # the same name everywhere
+        iam.create_login_profile(UserName="ana", Password="Made-up-1-value!")
+        s3.create_bucket(Bucket=f"trail-of-{account}")
+        record = {"eventVersion": "1.08", "eventTime": now, "eventSource": "iam.amazonaws.com", "eventName": "StopLogging", "awsRegion": REGION, "sourceIPAddress": "192.0.2.19", "eventID": account}
+        s3.put_object(Bucket=f"trail-of-{account}", Key=f"AWSLogs/{account}/CloudTrail/{REGION}/{day}/a.json.gz", Body=gzip.compress(json.dumps({"Records": [record]}).encode()))
+    s3.put_bucket_acl(Bucket=f"trail-of-{CLOSED}", ACL="public-read")
+    client_of(LAB, "s3").put_bucket_acl(Bucket=f"trail-of-{LAB}", ACL="public-read-write")
+
+    sts = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Trust)
+    threading.Thread(target=sts.serve_forever, daemon=True).start()
+    out = os.path.join(WORK, "accounts.json")
+    roles = [{"ARN": f"arn:aws:iam::{a}:role/1sec-reader", "ExternalID": w} for a, w in {CLOSED: "a-wrong-word", SHOP: words[SHOP], LAB: ""}.items()]
+    env = ENV | {"ONESEC_TEST_AWS_ENDPOINT": f"http://127.0.0.1:{PORT}", "ONESEC_TEST_AWS_STS": f"http://127.0.0.1:{sts.server_port}", "ONESEC_TEST_AWS_OUT": out, "ONESEC_TEST_AWS_ROLES": json.dumps(roles)}
+    done = subprocess.run([TEST, "-test.run", "^TestAWSAccountsAgainstAnImitation$", "-test.v"], env=env, capture_output=True, text=True, timeout=300)
+    sts.shutdown()
+    if done.returncode or not os.path.exists(out):
+        raise RuntimeError(f"the scan of several accounts failed: {(done.stdout + done.stderr)[-3000:]}")
+    with open(out, encoding="utf-8") as f:
+        text = f.read()
+    got = json.loads(text)
+    status = {s["account_id"]: s for s in got["Status"]}
+    found = {a: {(f["finding"], f["resource"]) for f in s["open"]} for a, s in status.items()}
+    lib.check("several accounts: each role is asked for with a right signature", Trust.seen and all(s for _, s, _ in Trust.seen) and {a for a, _, good in Trust.seen if good} == {SHOP, LAB}, sorted(set(Trust.seen)))
+    lib.check("several accounts: both open ones are read", all(("user_without_mfa", "ana") in found[a] and ("root_without_mfa", a) in found[a] for a in (SHOP, LAB)), {a: len(f) for a, f in found.items()})
+    lib.check("several accounts: a fault stays with its account", ("bucket_acl_public", f"trail-of-{LAB}") in found[LAB] and not any(f == "bucket_acl_public" for f, _ in found[SHOP]), "the open bucket")
+    closed = status[CLOSED]
+    lib.check("several accounts: the one that refuses is unknown, and not clean", closed["state"] == "fetch_failed" and "last_scan" not in closed and {c["result"] for c in closed["checks"]} == {"unknown"}
+              and all(c["refused_calls"] == ["sts:AssumeRole"] for c in closed["checks"]), (closed["state"], len(closed["checks"])))
+    alerts = [a for a in got["Alerts"] if "ana" in a.split(" in AWS account")[0]]
+    lib.check("several accounts: the alerts name the account", len(alerts) == 2 and all(any(f"AWS account {a}" in text for text in alerts) for a in (SHOP, LAB)), alerts)
+    lib.check("several accounts: log files of the open ones are read", got["States"] == {SHOP: "current", LAB: "current", CLOSED: "fetch_failed"} and got["Logs"] == {SHOP: ["StopLogging"], LAB: ["StopLogging"]}, (got["States"], got["Logs"]))
+    everything = text + done.stdout + done.stderr
+    lib.check("several accounts: no external ID is shown", "a-wrong-word" not in everything and words[SHOP] not in everything, "status, alerts and log")
+    for account in words:  # the later checks count buckets
+        s3 = client_of(account, "s3")
+        for entry in s3.list_objects_v2(Bucket=f"trail-of-{account}")["Contents"]:
+            s3.delete_object(Bucket=f"trail-of-{account}", Key=entry["Key"])
+        s3.delete_bucket(Bucket=f"trail-of-{account}")
 
 
 def rows(made):

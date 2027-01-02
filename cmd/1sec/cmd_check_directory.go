@@ -35,6 +35,7 @@ func cmdCheckDirectory(args []string) {
 	starttls := fs.Bool("starttls", false, "Use port 389 and turn on TLS there, instead of LDAPS on port 636")
 	caFile := fs.String("ca-file", "", "PEM file with the issuers to trust instead of the list of this computer")
 	base := fs.String("base", "", "Read this domain, such as DC=corp,DC=example")
+	ordinary := fs.Bool("ordinary", false, "Also name ordinary accounts that nobody uses or whose password never expires")
 	format := fs.String("format", "table", "Output format: table, json, csv, html")
 	jsonOut := fs.Bool("json", false, "Same as --format json")
 	servers := parseMixedFlags(fs, args)
@@ -77,6 +78,7 @@ func cmdCheckDirectory(args []string) {
 	if err != nil {
 		errorf("%s", oneLine(err.Error()))
 	}
+	directory.Ordinary = *ordinary
 	results := directory.Run(time.Now())
 	if err := writeDirectory(os.Stdout, kind, directory, results); err != nil {
 		errorf("%v", err)

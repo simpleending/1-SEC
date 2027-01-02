@@ -196,6 +196,8 @@ collectors:
   #   - type: aws_posture     # reads AWS settings, needs a way to sign in to AWS, such as a role
   #     log_path: "us-east-1,eu-west-1"
   #     unused_rights: true   # also find broad rights that nobody uses; needs two more AWS rights
+  #     roles:                # read these accounts instead, each through a role in it
+  #       - {arn: "arn:aws:iam::111111111111:role/1sec-reader", external_id: "a-word-of-your-own"}
   #   - type: aws_s3          # CloudTrail and GuardDuty files in a bucket, signs in the same way
   #     log_path: "s3://my-trail-bucket/AWSLogs/"
   #     region: "eu-west-1"

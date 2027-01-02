@@ -225,6 +225,7 @@ A role is better than fixed keys: nothing has to be stored, and its keys end aft
 - Profiles that sign in through a browser (SSO), another program or another profile are not read.
 - In a container on EC2 the instance service answers only when the machine allows one more network step (`http-put-response-hop-limit 2`). `AWS_EC2_METADATA_DISABLED=true` keeps 1-SEC from asking it.
 - The address for a container can only be on the same computer. The proxy settings are not used for it.
+- To read other accounts, name a role in each: for [their settings](optional-checks.md#read-several-accounts) and for [their log files](#cloudtrail-files-in-an-s3-bucket).
 - **Tested** against an imitation of AWS and of the two services for keys, which the AWS library for Python also accepted. Not tried with a real account.
 
 #### CloudTrail files in an S3 bucket
@@ -236,6 +237,19 @@ A role is better than fixed keys: nothing has to be stored, and its keys end aft
 ```
 
 1-SEC needs a way to [sign in to AWS](#sign-in-to-aws). The identity needs `s3:ListBucket` on the bucket, `s3:GetObject` on the files, and `kms:Decrypt` if a KMS key of your own protects them. 1-SEC changes nothing in the bucket.
+
+When the bucket is in another account, or each account has its own, name a role that may read it. `{account}` stands for the number in the ARN of each role:
+
+```yaml
+    - type: aws_s3
+      log_path: s3://trail-of-{account}/AWSLogs/
+      region: eu-west-1
+      roles:
+        - {arn: "arn:aws:iam::111111111111:role/1sec-logs", external_id: "a-long-word-of-your-own"}
+        - {arn: "arn:aws:iam::222222222222:role/1sec-logs"}
+```
+
+Then only these roles are used. An account that refuses does not stop the others: 1-SEC names it in its log at once, and in an alert after an hour. For one bucket that collects the files of a whole organization, one role is enough. The [trust policy](optional-checks.md#read-several-accounts) is the same as for the account check. All buckets of one source have to be in one region.
 
 - **What is read:** the files of CloudTrail and GuardDuty, for all accounts and regions below the folder. Flow logs, checksums (`CloudTrail-Digest`), and the logs of load balancers, WAF and DNS are left out.
 - **When:** every 5 minutes, which is about as often as CloudTrail delivers. A new account or region is found within an hour.

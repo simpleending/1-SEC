@@ -35,6 +35,7 @@ import (
 //	type: aws_s3
 //	log_path: "s3://my-trail-bucket/AWSLogs/"
 //	region: eu-west-1  (where the bucket is)
+//	roles: []  (sign in with these roles; {account} in log_path is the account of each)
 //
 // Environment: the same keys as AWSPostureCollector.
 //
@@ -43,6 +44,8 @@ type AWSLogsCollector struct {
 	pollLoop
 	target, region, tag string
 	bucket, prefix      string
+	role                core.AWSRole  // or empty
+	turn                chan struct{} // shared by the accounts of one source, or nil
 	signIn              *awsSignIn
 	client              *http.Client
 	endpoint            string // tests only
@@ -85,7 +88,7 @@ func NewAWSLogsCollector(target, region, tag string) *AWSLogsCollector {
 	}
 }
 
-func (c *AWSLogsCollector) Name() string { return "aws_s3:" + c.target }
+func (c *AWSLogsCollector) Name() string { return "aws_s3:" + c.target + ofAccount(c.role) }
 
 func (c *AWSLogsCollector) useCheckpointDir(dir string) {
 	if dir != "" {
@@ -129,7 +132,14 @@ func (c *AWSLogsCollector) Start(ctx context.Context, bus *core.EventBus, logger
 		return err
 	}
 	logger.Info().Str("source", c.Name()).Str("sign_in", c.signIn.used()).Msg("reading AWS log files")
-	c.pollLoop.start(ctx, func(ctx context.Context) string { return c.poll(ctx, bus.PublishEvent, logger) })
+	c.pollLoop.start(ctx, func(ctx context.Context) string {
+		leave, ok := takeTurn(ctx, c.turn)
+		if !ok {
+			return "stopped"
+		}
+		defer leave()
+		return c.poll(ctx, bus.PublishEvent, logger)
+	})
 	return nil
 }
 
@@ -220,11 +230,13 @@ func (c *AWSLogsCollector) poll(ctx context.Context, publish func(*core.Security
 func awsLogsHint(err error, what string) string {
 	var refused *awsCallError
 	switch {
+	case roleRefused(err):
+		return what + "; " + roleRefusedHint
 	case !errors.As(err, &refused):
 		return what
 	case refused.status == http.StatusMovedPermanently || refused.code == "AuthorizationHeaderMalformed" || refused.code == "PermanentRedirect":
 		return what + "; the bucket is in another region than the setting says"
-	case refused.denied():
+	case refused.denied() && refused.call != callAssumeRole:
 		return what + "; the keys need s3:ListBucket for the bucket, s3:GetObject for its files, and kms:Decrypt if a KMS key of your own protects them"
 	}
 	return what
