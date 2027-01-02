@@ -40,6 +40,8 @@ func scanLocal(args []string) bool {
 		run = scanImage
 	case "secrets":
 		run = scanSecrets
+	case "install":
+		run = scanInstall
 	default:
 		return false
 	}
@@ -74,6 +76,7 @@ type scanOptions struct {
 	licenses                        commaList
 	showLicenses, askRegistries     bool
 	folder                          string // with the installed packages, for their licences
+	install                         bool   // nothing hostile or too new may pass, whatever failOn says
 }
 
 // register adds the options that scans of packages have in common.
@@ -129,6 +132,7 @@ func scanProject(args []string, out, notes io.Writer) (int, error) {
 	fs.Var(&exclude, "exclude", "Folder or file below the project to leave out; can be repeated")
 	fs.Var(&owners, "trusted-action-owners", "GitHub owners whose actions may be named by tag or branch")
 	usage := fs.Bool("usage", false, "Say where your own source imports the packages with findings")
+	calls := fs.String("govulncheck", "", "File written by govulncheck -format json, to say which weak Go functions are reached")
 	target, err := oneTarget(fs, args, "a project folder, a lock file or an SBOM")
 	if err != nil {
 		return 1, err
@@ -148,8 +152,24 @@ func scanProject(args []string, out, notes io.Writer) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	if *usage {
-		o.usage = func(r *exposure.Report) error { return r.AddUses(target, exclude) }
+	if *usage || *calls != "" {
+		var told []byte
+		if *calls != "" {
+			if told, err = readBoundedFile(*calls, maxCallFile); err != nil {
+				return 1, fmt.Errorf("--govulncheck: %w", err)
+			}
+		}
+		o.usage = func(r *exposure.Report) error {
+			if *usage {
+				if err := r.AddUses(target, exclude); err != nil {
+					return err
+				}
+			}
+			if *calls != "" {
+				return r.AddGovulncheck(target, told)
+			}
+			return nil
+		}
 	}
 	o.folder = target
 	builds := reviewBuilds(project, owners)
@@ -223,12 +243,47 @@ func reviewBuilds(p *exposure.Project, trusted []string) []buildIssue {
 	return out
 }
 
+const maxCallFile = 256 << 20
+
+func readBoundedFile(path string, limit int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, errors.New("the file cannot be opened")
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, errors.New("the file cannot be read")
+	}
+	if int64(len(raw)) > limit {
+		return nil, fmt.Errorf("the file is larger than %d MiB", limit>>20)
+	}
+	return raw, nil
+}
+
+// lookAlike is a package whose name is close to that of a well-known one.
+type lookAlike struct {
+	exposure.DirectPackage
+	Known string `json:"looks_like"`
+}
+
+func lookAlikes(p *exposure.Project) (out []lookAlike) {
+	names := supplychain.NewTyposquatDetector()
+	for _, d := range p.Direct {
+		if known := names.LookAlike(d.Scope, d.Name); known != "" {
+			out = append(out, lookAlike{d, known})
+		}
+	}
+	return out
+}
+
 type scanOutput struct {
 	*exposure.Report
 	Builds   []buildIssue            `json:"build_issues"`
 	Licenses []exposure.LicenseIssue `json:"license_issues,omitempty"`
 	Young    []exposure.YoungRelease `json:"young_releases,omitempty"`
 	Under    []exposure.LicenseCount `json:"licenses,omitempty"`
+	Similar  []lookAlike             `json:"look_alikes,omitempty"`
 	EPSSFrom string                  `json:"epss_source,omitempty"`
 	ExitCode int                     `json:"exit_code"`
 }
@@ -284,7 +339,7 @@ func finishScan(p *exposure.Project, builds []buildIssue, o scanOptions, out, no
 			return 1, err
 		}
 	}
-	r := scanOutput{Report: report, Builds: builds, Young: young}
+	r := scanOutput{Report: report, Builds: builds, Young: young, Similar: lookAlikes(p)}
 	if len(o.licenses) > 0 {
 		r.Licenses = p.CheckLicenses(o.licenses)
 	}
@@ -337,7 +392,10 @@ func writeTo(path string, out io.Writer, write func(io.Writer) error) error {
 }
 
 func scanExit(r scanOutput, o scanOptions) int {
-	if (len(r.Licenses) > 0 || len(r.Young) > 0) && o.failOn != "never" {
+	if (len(r.Licenses) > 0 || len(r.Young) > 0) && (o.failOn != "never" || o.install) || len(r.Similar) > 0 && o.failOn == "low" {
+		return scanFound
+	}
+	if o.install && r.Count(exposure.FindingMalicious) > 0 {
 		return scanFound
 	}
 	if o.failOn != "never" {
@@ -412,6 +470,10 @@ func (r scanOutput) sarif() (out []scanResult) {
 		out = append(out, scanResult{rule: "young_release", title: "Release that is younger than allowed", severity: "medium", file: y.Files[0],
 			message: fmt.Sprintf("%s %s %s came out on %s. Wait, or use an older release", exposure.EcosystemName(y.Scope), y.Name, y.Version, y.Published.Format(time.DateOnly)), fingerprint: strings.Join([]string{"young", y.Scope, y.Name, y.Version}, "/")})
 	}
+	for _, l := range r.Similar {
+		out = append(out, scanResult{rule: "look_alike_name", title: "Package name that is close to a well-known one", severity: "low", file: l.File,
+			message: fmt.Sprintf("%s %s looks like %s. Check that it is the one you mean", exposure.EcosystemName(l.Scope), l.Name, l.Known), fingerprint: strings.Join([]string{"look_alike", l.Scope, l.Name}, "/")})
+	}
 	for _, b := range r.Builds {
 		out = append(out, scanResult{rule: b.Kind, title: strings.ReplaceAll(b.Kind, "_", " "), severity: b.Severity, message: b.Text, file: b.File, line: b.Line})
 	}
@@ -431,6 +493,13 @@ func usedInText(u *exposure.Use, before string) string {
 		}
 	}
 	switch u.State {
+	case exposure.UseCalled:
+		if place != "" {
+			place = ", from " + place
+		}
+		return before + "your code reaches " + strings.Join(u.Functions, ", ") + place
+	case exposure.UseNotCalled:
+		return before + "govulncheck sees no way from your code to it"
 	case exposure.UseFunction:
 		return before + "calls " + strings.Join(u.Functions, ", ") + " in " + place
 	case exposure.UsePackage:
@@ -535,6 +604,13 @@ func (r scanOutput) text(w io.Writer, o scanOptions) error {
 		line("YOUR SOURCE is a hint for what to repair first. A package without an import in your source can still be used by another package.")
 		for _, note := range r.UsageNotes {
 			line("  %s", note)
+		}
+	}
+	if len(r.Similar) > 0 {
+		fmt.Fprintln(w)
+		line("%s", bold(fmt.Sprintf("%d package names are close to a well-known one. Check that they are the ones you mean:", len(r.Similar))))
+		for _, l := range r.Similar {
+			line("  %s %s looks like %s (%s)", exposure.EcosystemName(l.Scope), l.Name, l.Known, l.File)
 		}
 	}
 	if len(r.Builds) > 0 {

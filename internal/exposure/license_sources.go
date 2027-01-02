@@ -210,7 +210,9 @@ func (p *Project) addLicenses(target string, at stores) {
 // take keeps a better answer about the licence. Free words in the lock file stay
 // when nothing clearer is known.
 func (p *Package) take(s said) {
-	if s.text != "" && (p.License == "" || s.clear()) {
+	if l := readLicense(s.text); l != nil {
+		p.License, p.LicenseFrom = clean(l.String(), 400), s.from
+	} else if s.text != "" && p.License == "" {
 		p.License, p.LicenseFrom = clean(s.text, 400), s.from
 	}
 }

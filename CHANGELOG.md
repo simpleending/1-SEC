@@ -33,6 +33,11 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 - New: [`1sec check directory`](docs/host-check.md#check-an-active-directory) reads the risky settings of an Active Directory over an encrypted connection, or from its export.
 - New: `1sec check --files` reads Terraform source files, not only plans.
 - New: [`1sec scan project --licenses`](docs/project-scan.md#list-of-packages-and-licences) shows the licences of Python, Go, Rust, .NET and Java packages too, from the copies on this computer and, with `--ask-registries`, from the public registries. A licence that is not clear stays unknown.
+- New: [`1sec scan install npm install ...`](docs/project-scan.md#check-packages-before-they-are-installed), also for pip, looks at what would be installed first. A package that is known as hostile, or that was not checked, is then not installed.
+- New: `1sec scan project --govulncheck FILE` reads what govulncheck found, and says which weak Go functions your code reaches.
+- New: `1sec scan project` names packages of npm and PyPI whose name is close to a well-known one.
+- New: `1sec scan image` reads layers that are packed with zstd.
+- Changed: 40 packages that are used a lot, such as `watchdog` and `css-loader`, are no longer reported as look-alikes of others.
 - New: [`1sec scan project --min-age-days 7`](docs/project-scan.md#very-new-releases) lists npm, PyPI and RubyGems releases that are only a few days old. Off by default, because it asks the registries.
 - New: `1sec scan image` and the local inventory read the package lists of Red Hat, Rocky Linux, AlmaLinux, SUSE and openSUSE without `rpm`.
 - New: the AWS check can find [broad rights that nobody used for 90 days](docs/optional-checks.md#rights-that-nobody-uses). Off until you set `unused_rights: true` and give two more read rights.

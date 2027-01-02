@@ -33,7 +33,7 @@ func beforeSecondCommands(t *testing.T, shell, out string) string {
 // The scripts offer exactly the options that the commands take.
 func TestSecondCommandOptions(t *testing.T) {
 	flags := regexp.MustCompile(`(?m)^  -([a-z-]+)`)
-	run := map[string]func([]string, io.Writer, io.Writer) (int, error){"scan project": scanProject, "scan secrets": scanSecrets, "scan image": scanImage}
+	run := map[string]func([]string, io.Writer, io.Writer) (int, error){"scan project": scanProject, "scan secrets": scanSecrets, "scan image": scanImage, "scan install": scanInstall}
 	for _, c := range secondCommands {
 		var usage bytes.Buffer
 		if f := run[c.first+" "+c.second]; f == nil {
@@ -75,7 +75,7 @@ func TestSecondCommandsInBash(t *testing.T) {
 		t.Skip("bash is not installed")
 	}
 	for line, want := range map[string]string{
-		"scan ":                              "model dataset wheelhouse project secrets image",
+		"scan ":                              "model dataset wheelhouse project secrets image install",
 		"scan project . --fail-on ":          "critical high medium low never",
 		"scan project --sb":                  "--sbom --sbom-file",
 		"scan image --sbom ":                 "cyclonedx spdx",

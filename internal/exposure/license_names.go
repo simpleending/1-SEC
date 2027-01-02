@@ -19,15 +19,15 @@ var namedLicenses = func() map[string]string {
 		EPL-1.0: eclipse public license 1 0, eclipse public license v1 0, eclipse public license v 1 0, eclipse public license version 1 0, eclipse public license 1 0 epl 1 0
 		EPL-2.0: eclipse public license 2 0, eclipse public license v2 0, eclipse public license v 2 0, eclipse public license version 2 0, eclipse public license 2 0 epl 2 0
 		GPL-2.0-only: gnu general public license v2 gplv2
-		GPL-2.0-or-later: gnu general public license v2 or later gplv2, gplv2+
+		GPL-2.0-or-later: gnu general public license v2 or later gplv2+, gplv2+
 		GPL-3.0-only: gnu general public license v3 gplv3
-		GPL-3.0-or-later: gnu general public license v3 or later gplv3, gplv3+
+		GPL-3.0-or-later: gnu general public license v3 or later gplv3+, gplv3+
 		LGPL-2.0-only: gnu lesser general public license v2 lgplv2
-		LGPL-2.0-or-later: gnu lesser general public license v2 or later lgplv2, lgplv2+
+		LGPL-2.0-or-later: gnu lesser general public license v2 or later lgplv2+, lgplv2+
 		LGPL-3.0-only: gnu lesser general public license v3 lgplv3
-		LGPL-3.0-or-later: gnu lesser general public license v3 or later lgplv3, lgplv3+
+		LGPL-3.0-or-later: gnu lesser general public license v3 or later lgplv3+, lgplv3+
 		AGPL-3.0-only: gnu affero general public license v3
-		AGPL-3.0-or-later: gnu affero general public license v3 or later agplv3
+		AGPL-3.0-or-later: gnu affero general public license v3 or later agplv3+
 		PSF-2.0: python software foundation license, psf license
 		Unlicense: the unlicense, the unlicense unlicense
 		BSL-1.0: boost software license 1 0 bsl 1 0, boost software license 1 0

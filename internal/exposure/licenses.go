@@ -31,6 +31,8 @@ var oldLicenses = map[string]string{
 
 var licenseWord = regexp.MustCompile(`^(?:DocumentRef-[A-Za-z0-9.-]+:)?[A-Za-z0-9][A-Za-z0-9.-]*\+?$`)
 
+var licenseSlash = regexp.MustCompile(` */ *`)
+
 // license is a parsed SPDX expression: a name, or a list joined by AND or OR.
 type license struct {
 	name, with string
@@ -41,9 +43,9 @@ type license struct {
 // parseLicense reads an SPDX expression. It gives nil for free text, which is
 // unknown and never guessed.
 func parseLicense(text string) *license {
-	// Older Rust packages write "MIT/Apache-2.0" for a choice.
-	if !strings.ContainsAny(text, " ()") {
-		text = strings.ReplaceAll(text, "/", " OR ")
+	// Older Rust packages write "MIT/Apache-2.0" or "MIT / Apache-2.0" for a choice.
+	if close := licenseSlash.ReplaceAllString(strings.TrimSpace(text), "/"); !strings.ContainsAny(close, " ()") {
+		text = strings.ReplaceAll(close, "/", " OR ")
 	}
 	words := strings.Fields(strings.NewReplacer("(", " ( ", ")", " ) ").Replace(text))
 	if len(words) == 0 || len(words) > 400 {

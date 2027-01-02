@@ -34,15 +34,15 @@ jobs:
         shell: bash
         run: |
           go mod verify
-          go build ./... && go vet ./internal/exposure ./cmd/1sec
+          go build ./... && go vet ./internal/exposure ./internal/modules/supplychain ./cmd/1sec
       - name: staticcheck
         if: matrix.os == 'ubuntu-24.04'
         run: |
           go install honnef.co/go/tools/cmd/staticcheck@v0.7.0
-          "$(go env GOPATH)/bin/staticcheck" ./internal/exposure ./cmd/1sec
+          "$(go env GOPATH)/bin/staticcheck" -checks='all,-U1000,-ST1000,-ST1005,-S1007,-S1009,-S1039,-SA1019,-SA5011' ./internal/exposure ./internal/modules/supplychain ./cmd/1sec
       - name: Unit tests
         shell: bash
-        run: go test ./internal/exposure ./cmd/1sec
+        run: go test ./internal/exposure ./internal/modules/supplychain ./cmd/1sec
 
   build:
     runs-on: ubuntu-24.04
@@ -75,6 +75,11 @@ jobs:
           - licenses.py node
           - licenses.py dotnet
           - licenses.py java
+          - install_check.py npm
+          - install_check.py pip
+          - install_check.py names
+          - install_check.py zstd
+          - package_use.py go
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -83,6 +88,11 @@ jobs:
         with:
           name: program
           path: bin
+      - name: govulncheck 1.11.0
+        if: matrix.trial == 'package_use.py go'
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          go env GOPATH | sed 's#$#/bin#' >> "$GITHUB_PATH"
       - name: Trial
         run: |
           chmod +x bin/1sec

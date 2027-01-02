@@ -326,7 +326,8 @@ func (r *Registries) short(ctx context.Context, address string, into any) error 
 	return nil
 }
 
-// ask sends one request, and a second one if the registry wants a pause.
+// ask sends one request, and a second one if the registry wants a pause or fails.
+// The servers of NuGet sometimes answer "not modified" although nobody asked that.
 func (r *Registries) ask(ctx context.Context, method, address string) (*http.Response, error) {
 	for try := 0; ; try++ {
 		request, err := http.NewRequestWithContext(ctx, method, address, nil)
@@ -348,7 +349,7 @@ func (r *Registries) ask(ctx context.Context, method, address string) (*http.Res
 		switch {
 		case answer.StatusCode == http.StatusNotFound || answer.StatusCode == http.StatusGone:
 			return nil, errNoRelease
-		case answer.StatusCode == http.StatusTooManyRequests && try == 0:
+		case try == 0 && (answer.StatusCode == http.StatusTooManyRequests || answer.StatusCode == http.StatusNotModified || answer.StatusCode >= 500):
 			select {
 			case <-ctx.Done():
 			case <-time.After(5 * time.Second):

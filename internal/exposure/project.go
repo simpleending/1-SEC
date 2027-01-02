@@ -52,6 +52,9 @@ type Project struct {
 	// FromSystem counts packages of a language that came with a system package.
 	FromSystem int `json:"covered_by_system_packages,omitempty"`
 
+	// Direct lists the packages of npm and PyPI that project files name themselves.
+	Direct []DirectPackage `json:"-"`
+
 	// Workflows holds the build files of GitHub Actions, for the caller to check.
 	Workflows map[string]string `json:"-"`
 
@@ -66,6 +69,7 @@ const (
 	maxLockFiles       = 5000
 	maxUncheckedListed = 1000
 	maxWorkflowFile    = 1 << 20
+	maxProjectFile     = 4 << 20
 )
 
 // skippedFolders hold copies of other people's packages, already named in the
@@ -239,6 +243,11 @@ func (p *Project) walk(root *os.Root, exclude []string) error {
 			p.unchecked(name, "%s", why)
 		case needs:
 			open = append(open, name)
+			if base := path.Base(name); base == "package.json" || base == "pyproject.toml" {
+				if data, err := readInRoot(root, name, maxProjectFile); err == nil {
+					p.readDirect(name, data)
+				}
+			}
 		default:
 			limit := int64(MaxDocument)
 			if flow {
@@ -251,6 +260,9 @@ func (p *Project) walk(root *os.Root, exclude []string) error {
 				p.Workflows[name] = string(data)
 			} else {
 				p.readLock(name, r, data)
+				if r.kind == "pip" {
+					p.readDirect(name, data)
+				}
 			}
 		}
 		return nil

@@ -107,7 +107,8 @@ def install(part, folder, home, packages):
         sh("dotnet", "restore", "fetch.csproj", cwd=project, env=env, timeout=1200)
     elif part == "java":
         for name, version in packages[:60]:
-            subprocess.run(["mvn", "-q", "-B", "dependency:get", "-Dtransitive=false", f"-Dartifact={name}:{version}:pom"], cwd=WORK, env=env, capture_output=True, timeout=300)
+            subprocess.run(["mvn", "-q", "-B", f"-Dmaven.repo.local={home}/.m2/repository",  # Java does not look at HOME
+                            "dependency:get", "-Dtransitive=false", f"-Dartifact={name}:{version}:pom"], cwd=WORK, env=env, capture_output=True, timeout=300)
 
 
 def compare(row, what, report, scope, truth, least, only=None):

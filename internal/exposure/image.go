@@ -24,6 +24,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/klauspost/compress/zstd"
 )
 
 // Limits of one image. Tests make them small.
@@ -39,7 +41,8 @@ const (
 	maxImageLayers  = 1000
 	maxImageText    = 64 << 20 // one package database
 	maxJarDepth     = 2
-	maxImageName    = 4096 // the longest path that Linux opens
+	maxImageName    = 4096      // the longest path that Linux opens
+	maxZstdWindow   = 128 << 20 // as the zstd program itself
 )
 
 // image is the file system that the layers make together, as far as it names
@@ -247,7 +250,12 @@ func (im *image) layer(in io.Reader) error {
 		}
 		r = z
 	case bytes.Equal(head, []byte{0x28, 0xb5, 0x2f, 0xfd}):
-		return errors.New("it is packed with zstd, which is not read here; docker save writes layers that are")
+		z, err := zstd.NewReader(b, zstd.WithDecoderConcurrency(1), zstd.WithDecoderLowmem(true), zstd.WithDecoderMaxWindow(maxZstdWindow))
+		if err != nil {
+			return errors.New("it is damaged")
+		}
+		defer z.Close()
+		r = z
 	}
 	t := tar.NewReader(counted{r, &im.read})
 	added := map[string]*imageFile{}

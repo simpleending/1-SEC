@@ -48,6 +48,7 @@ func TestLicenseTexts(t *testing.T) {
 		"one word changed":     {strings.Replace(title+mitWords, "sublicense", "rent", 1), ""},
 		"no sale":              {strings.Replace(title+mitWords, ", and/or sell copies", " copies", 1), ""},
 		"a fourth BSD rule":    {bsdHead + "All advertising must name us.\n" + bsdName + bsdEnd, ""},
+		"another BSD rule":     {bsdHead + strings.Replace(bsdName, "may be used", "may be used for commercial work and may be used", 1) + bsdEnd, ""},
 		"only the name":        {"MIT License", ""},
 		"nothing":              {"", ""},
 		"cut off":              {(title + mitWords)[:400], ""},
@@ -63,7 +64,7 @@ func TestLicenseTexts(t *testing.T) {
 func TestLicenseNames(t *testing.T) {
 	for text, want := range map[string]string{
 		"MIT License": "MIT", "The Apache Software License, Version 2.0": "Apache-2.0", "Apache 2.0": "Apache-2.0", "BSD 3-Clause": "BSD-3-Clause", "3-Clause BSD License": "BSD-3-Clause",
-		"GNU General Public License v2 or later (GPLv2+)": "GPL-2.0-or-later", "GNU General Public License v3 (GPLv3)": "GPL-3.0-only", "Eclipse Public License - v 2.0": "EPL-2.0", "MIT OR Apache-2.0": "MIT OR Apache-2.0",
+		"GNU General Public License v2 or later (GPLv2+)": "GPL-2.0-or-later", "GNU General Public License v3 (GPLv3)": "GPL-3.0-only", "Eclipse Public License - v 2.0": "EPL-2.0", "MIT OR Apache-2.0": "MIT OR Apache-2.0", "MIT/Apache-2.0": "MIT OR Apache-2.0", "Apache-2.0 / MIT": "Apache-2.0 OR MIT", "MIT/Apache-2.0 AND BSD-2-Clause": "",
 		"BSD": "", "BSD License": "", "Apache": "", "Apache Software License": "", "GPL": "", "MIT OR GPL": "", "Public Domain": "", "": "", "see LICENSE": "", "LicenseRef-Own": "LicenseRef-Own",
 	} {
 		got := ""
@@ -248,7 +249,7 @@ func TestAskForLicenses(t *testing.T) {
 	for _, pkg := range p.Packages {
 		got = append(got, pkg.Name+"="+pkg.License)
 	}
-	want := "@s/a=MIT known=ISC gone= ../x= p=MIT License words=BSD g=MIT, GPL-2.0 c=MIT/Apache-2.0 broken= n=Apache-2.0 org.x:one=Apache-2.0 org.x:two=Apache-2.0 org..x:two= example.com/a= inside="
+	want := "@s/a=MIT known=ISC gone= ../x= p=MIT words=BSD g=MIT, GPL-2.0 c=MIT OR Apache-2.0 broken= n=Apache-2.0 org.x:one=Apache-2.0 org.x:two=Apache-2.0 org..x:two= example.com/a= inside="
 	if text := strings.Join(got, " "); text != want {
 		t.Errorf("%s\nwant %s", text, want)
 	}
