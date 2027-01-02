@@ -91,7 +91,9 @@ def verify_linux_runtime(root, tag, source, banner, metadata):
 
 
 # Compare the shipped files to the peeled commit. Only the README is renamed.
-INSTALLATION_FILES = ("install.sh", "configs/default.yaml", "README.md", "LICENSE", "docs/local-advisory.md")
+INSTALLATION_FILES = ("install.sh", "configs/default.yaml", "README.md", "LICENSE", "docs/local-advisory.md",
+                      "docs/connect-your-systems.md", "docs/host-check.md", "docs/ai-agents.md",
+                      "docs/exposure-inventory.md", "docs/isolate.md", "docs/restore.md")
 LINUX_INSTALLATION_FILES = (
     "docs/openrouter-systemd.md", "docs/direct-advisory-systemd.md",
     "packaging/systemd/1sec.service",

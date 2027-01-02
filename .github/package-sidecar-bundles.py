@@ -19,6 +19,8 @@ TARGET_MACHINES = {
 }
 SUPPORT_FILES = {
     "LICENSE", "README.md", "configs/default.yaml", "install.sh", "docs/local-advisory.md",
+    "docs/connect-your-systems.md", "docs/host-check.md", "docs/ai-agents.md",
+    "docs/exposure-inventory.md", "docs/isolate.md", "docs/restore.md",
 }
 LINUX_SUPPORT_FILES = {
     "docs/openrouter-systemd.md",

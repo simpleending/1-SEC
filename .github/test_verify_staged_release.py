@@ -38,7 +38,9 @@ class ReleaseReadbackTest(unittest.TestCase):
         # The README in the root of an archive comes from packaging/archive.
         # Exercise the same entry point as draft readback without running any file.
         source = "a" * 40
-        shared = ("install.sh", "configs/default.yaml", "README.md", "LICENSE", "docs/local-advisory.md")
+        shared = ("install.sh", "configs/default.yaml", "README.md", "LICENSE", "docs/local-advisory.md",
+                  "docs/connect-your-systems.md", "docs/host-check.md", "docs/ai-agents.md",
+                  "docs/exposure-inventory.md", "docs/isolate.md", "docs/restore.md")
         linux = ("docs/openrouter-systemd.md", "docs/direct-advisory-systemd.md",
                  "packaging/systemd/1sec.service",
                  "packaging/systemd/1sec.service.d/20-openrouter-advisory.conf")

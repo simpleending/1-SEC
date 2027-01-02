@@ -14,11 +14,30 @@ bundle = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bundle)
 
 
+spec = importlib.util.spec_from_file_location("staged_release", Path(__file__).with_name("verify_staged_release.py"))
+staged = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(staged)
+
+
 class StandalonePayload(unittest.TestCase):
+    def test_lists_match_the_release_settings(self):
+        # A file that only the settings name stops the release after everything is built and signed.
+        text = (Path(__file__).parents[1] / ".goreleaser.yaml").read_text("utf-8")
+        archives = text.split("\narchives:\n")[1].split("\nchecksum:\n")[0].split("\n    files:\n")[1:]
+        named = [{line.strip().removeprefix("- ").removeprefix("src: ") for line in part.split("\n  - id:")[0].splitlines()
+                  if line.startswith("      - ")} for part in archives]
+        self.assertEqual(len(named), 2)
+        for names, linux in zip(named, (False, True)):
+            names = {"README.md" if name == "packaging/archive/README.md" else name for name in names}
+            self.assertEqual(names, bundle.SUPPORT_FILES | (bundle.LINUX_SUPPORT_FILES if linux else set()))
+            self.assertEqual(names, set(staged.INSTALLATION_FILES + (staged.LINUX_INSTALLATION_FILES if linux else ())))
+
     def test_main_archive_is_not_the_optional_bundle(self):
         # Deliberately independent of the bundler constants: these are the plain
         # archive inputs recorded in the GoReleaser default and linux recipes.
-        shared = {"LICENSE", "README.md", "configs/default.yaml", "install.sh", "docs/local-advisory.md"}
+        shared = {"LICENSE", "README.md", "configs/default.yaml", "install.sh", "docs/local-advisory.md",
+                  "docs/connect-your-systems.md", "docs/host-check.md", "docs/ai-agents.md",
+                  "docs/exposure-inventory.md", "docs/isolate.md", "docs/restore.md"}
         linux = {"docs/openrouter-systemd.md", "docs/direct-advisory-systemd.md",
                  "packaging/systemd/1sec.service", "packaging/systemd/1sec.service.d/20-openrouter-advisory.conf"}
         payload = b"fixture, not executable"
