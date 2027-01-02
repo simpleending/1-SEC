@@ -15,6 +15,13 @@ concurrency:
 
 jobs:
   daily-use:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [alerts, desk]
+    env:
+      # Prometheus 3.9.1, the official image
+      PROMETHEUS_IMAGE: prom/prometheus@sha256:1f0f50f06acaceb0f5670d2c8a658a599affe7b0d8e78b898c1035653849a702
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -26,5 +33,5 @@ jobs:
           go-version-file: go.mod
       - name: Build the engine
         run: go build -o 1sec ./cmd/1sec
-      - name: Exceptions, search and silent logs
-        run: sudo ONESEC_BIN="$PWD/1sec" python3 -B tests/real/daily_use.py
+      - name: Exceptions, search and silent logs; people, numbers, leaks and storage
+        run: sudo ONESEC_BIN="$PWD/1sec" PROMETHEUS_IMAGE="$PROMETHEUS_IMAGE" python3 -B tests/real/daily_use.py ${{ matrix.part }}

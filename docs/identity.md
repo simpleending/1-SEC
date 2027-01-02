@@ -58,7 +58,7 @@ Another sign is one of these: three wrong passwords from the same address today,
 
 Each person gets one such alert a day, and another one only if it is more severe: a trip in the morning does not hide an attack in the evening. If another alert of the same or a higher severity already tells about the same sign-in, this one stays quiet. If many people come from one new network on one day, only the first, the tenth and the hundredth give a Low alert.
 
-- Okta gives the country. Keycloak and sign-in logs of a server do not. For them, add a country list as a CSV file with `first address,last address,country code` in each line. The free "IP to Country Lite" list of DB-IP has this form. 1-SEC does not ship it, load it or update it. Read its licence first. The network module uses the same file for [its country list](network-logs.md#visitors-from-countries-that-you-do-not-expect).
+- Okta gives the country. Keycloak and sign-in logs of a server do not, and they do not name the browser either, so no device is new there. For the country, add a country list as a CSV file with `first address,last address,country code` in each line. The free "IP to Country Lite" list of DB-IP has this form. 1-SEC does not ship it, load it or update it. Read its licence first. The network module uses the same file for [its country list](network-logs.md#visitors-from-countries-that-you-do-not-expect).
 - An attacker with the same browser and system, in the same country, looks like the person. This check does not find them.
 - It does not matter how the name was typed: `ana`, `ANA` and `ana@corp.example` are one person if the service gives one ID for them. Without an ID, upper and lower case are ignored, and a short name and a mail address stay two persons. Accounts of a Linux computer are the exception: there, `Ana` and `ana` are two persons. All checks of sign-ins work this way, also with this setting off.
 - A state file of an earlier version is still read. A person whose name was typed in several ways then starts with the record of one of them.
@@ -237,7 +237,7 @@ The engine asks once a minute. It reads sign-ins, sign-outs, token renewals, acc
 
 Microsoft gives the sign-in log to programs only for tenants with a P1 or P2 licence. Without one, 1-SEC reads the audit log alone and the source shows `log_off`.
 
-1. Register an app in your tenant. Give it the **application** permission `AuditLog.Read.All` of Microsoft Graph, which can only read, and grant admin consent.
+1. Register an app in your tenant. Give it the **application** permission `AuditLog.Read.All` of Microsoft Graph, which can only read, and grant admin consent. With a P1 or P2 licence, add `IdentityRiskEvent.Read.All` for what Microsoft finds after a sign-in.
 2. Create a client secret. Set `ENTRA_CLIENT_ID` and `ENTRA_CLIENT_SECRET` in the environment of the engine.
 
 ```yaml
@@ -249,6 +249,16 @@ collectors:
 ```
 
 A change of these settings needs a restart. The engine asks once a minute. It reads sign-ins, device codes, second factors, accounts, passwords, administrator roles, app consents, new app secrets and changes of the domain sign-in. The same alerts appear as for Okta. Microsoft's own risk level counts when your licence shows it.
+
+Three findings of Microsoft have their own `provider_warning`. Most of them appear minutes or hours after the sign-in, so they need the permission `IdentityRiskEvent.Read.All`. Without a P2 licence, Microsoft hides the names of the first two.
+
+| Finding of Microsoft | What it means | Alert |
+|---|---|---|
+| `attackerinTheMiddle` | The person signed in through a fake page that passes everything on | High |
+| `anomalousToken` | A session has unusual marks. This can be wrong | Medium, or High when Microsoft calls the risk high |
+| `leakedCredentials` | The password is known from a leak | Medium |
+
+Each is told once a day for each person. A finding that Microsoft or an administrator already closed gives no alert.
 
 **Exported files.** The `json` collector understands the same records when a file gets one record per line: as Microsoft Graph writes them, or in the form that Azure diagnostic settings send for `SignInLogs`, `NonInteractiveUserSignInLogs` and `AuditLogs`. It also reads whole lists and finished files, see [Cloud and Kubernetes audit logs](connect-your-systems.md#cloud-and-kubernetes-audit-logs). One record gives one event. Daily work and changes that were refused stay in the event list for your own rules and give no alert.
 
@@ -262,6 +272,52 @@ A change of these settings needs a restart. The engine asks once a minute. It re
 - Only the worldwide Microsoft cloud is supported, not the ones for China or the US government.
 - This was tested with the records in Microsoft's documentation, not with a live tenant.
 
+## Microsoft 365
+
+A thief who has a mailbox often sets a rule that hides the answers of other people, or sends a copy of every mail away. This source reads such changes in Exchange, OneDrive and SharePoint.
+
+| What happened | Alert |
+|---|---|
+| A new rule deletes all mail, or moves mail about invoices or security out of sight | `mailbox_rule`, High |
+| A rule or a setting of the mailbox sends mail to another organisation | `mailbox_rule`, Medium |
+| Somebody gives a right to a mailbox to themselves, or opens a folder to everybody | `mailbox_right`, Medium |
+| A person gets a right to the mailbox of another person | `mailbox_right`, Low |
+| A link opens a file to everybody, without signing in | `open_link`, Low, once a day for each person |
+
+Rules that only sort mail, forwarding inside your own organisation, shared calendars and links for your own company give no alert.
+
+**Ask Microsoft directly.**
+
+1. Turn auditing on for your organisation, if it is off: `Get-AdminAuditLogConfig` shows `UnifiedAuditLogIngestionEnabled`.
+2. Use the app of [Microsoft Entra ID](#microsoft-entra-id), or register one. Give it the **application** permission `ActivityFeed.Read` of the **Office 365 Management APIs**, and grant admin consent. It can only read.
+3. Set `ENTRA_CLIENT_ID` and `ENTRA_CLIENT_SECRET` in the environment of the engine.
+
+```yaml
+collectors:
+  enabled: true
+  state_dir: ./data/collectors
+  sources:
+    - {type: office365, log_path: 00000000-0000-0000-0000-000000000000}   # the tenant ID
+```
+
+At the first start, 1-SEC asks Microsoft to hand out the logs `Audit.Exchange` and `Audit.SharePoint` to your app. This is the only thing it changes. The first records can take up to 12 hours, and later ones often come an hour or more after the event. If the engine was away, it reads on, at most 7 days back.
+
+**Exported files.** The `json` collector reads the same records from a file. In PowerShell for Exchange Online:
+
+```powershell
+Search-UnifiedAuditLog -StartDate (Get-Date).AddDays(-1) -EndDate (Get-Date) -ResultSize 5000 `
+  -Operations New-InboxRule,Set-InboxRule,UpdateInboxRules,Set-Mailbox,New-TransportRule,Add-MailboxPermission,AnonymousLinkCreated |
+  ConvertTo-Json -Depth 5 | Out-File -Encoding utf8 audit.json
+```
+
+Put finished files into a folder and name it with `whole_files: true`, see [Cloud and Kubernetes audit logs](connect-your-systems.md#cloud-and-kubernetes-audit-logs).
+
+- The alerts only tell. They never block an address or stop an account.
+- Microsoft does not describe what its record of a rule made in Outlook (`UpdateInboxRules`) holds. 1-SEC reads the parts that are known.
+- Sign-ins come from the source `entra`, not from here.
+- Only the worldwide Microsoft cloud is supported.
+- **Not tried with a real account.** Tested with records in the form that Microsoft documents (`tests/real/office_log.py`) and with a stand-in for its server.
+
 ## Old ways of signing in
 
 - `legacy_sign_in` (Medium): an account signed in at Entra ID with an old protocol such as IMAP or SMTP, which cannot ask for a second factor. Each account and protocol is told once in 30 days, or again after a restart.
@@ -269,19 +325,20 @@ A change of these settings needs a restart. The engine asks once a minute. It re
 
 ## End sessions or stop an account
 
-1-SEC can act at Keycloak or Okta when an alert says that somebody else uses an account. This is off by default and no preset turns it on.
+1-SEC can act at Keycloak, Okta or Microsoft Entra ID when an alert says that somebody else uses an account. This is off by default and no preset turns it on.
 
-| Action | Keycloak | Okta |
-|---|---|---|
-| `end_sessions` | Ends all sessions of the person | Ends the Okta sessions. A session of a single application can go on |
-| `suspend_user` | Turns the account off | Suspends the account |
-| `require_new_password` | Asks for a new password at the next sign-in | Expires the password |
+| Action | Keycloak | Okta | Entra ID |
+|---|---|---|---|
+| `end_sessions` | Ends all sessions of the person | Ends the Okta sessions. A session of a single application can go on | Ends all sessions within some minutes. Not for guests, whose sessions belong to another organization |
+| `suspend_user` | Turns the account off | Suspends the account | Turns the account off |
+| `require_new_password` | Asks for a new password at the next sign-in | Expires the password | Not offered. Entra ID asks for a new password only when somebody sets one first |
 
 An access token that an application already holds works until it expires. Use `end_sessions` together with one of the other two.
 
 1. Create a second client or token for writing. It must not be the one that reads the log.
    - Keycloak: a client with a service account that has `manage-users` and `view-users` of `realm-management`. Set `KEYCLOAK_WRITE_CLIENT_ID` and `KEYCLOAK_WRITE_CLIENT_SECRET`. This role can change every ordinary user of the realm, so keep the secret as safe as an administrator password. This client needs the client scope `kc-admin-api` too, if your realm has it.
    - Okta: a token of an account whose role may only end sessions, suspend users and expire passwords. Set `OKTA_WRITE_API_TOKEN`.
+   - Entra ID: another app registration with the **application** permissions `User.Read.All`, `User.RevokeSessions.All` and `User.EnableDisableAccount.All`. Set `ENTRA_WRITE_CLIENT_ID` and `ENTRA_WRITE_CLIENT_SECRET`. Microsoft does not let such an app turn off most administrators; the history then shows the refusal.
 2. Add the service and the rule:
 
 ```yaml
@@ -291,7 +348,7 @@ enforcement:
   approval_gate:
     enabled: true
   identity_providers:
-    - type: keycloak            # or okta, with address: example.okta.com
+    - type: keycloak            # or okta, with address: example.okta.com; or entra, with the same name of the tenant as in log_path
       address: https://sso.example.com/realms/corp
       protected_users: [emergency-admin]
       max_people_per_hour: 3    # the usual number; at most 50
@@ -315,7 +372,7 @@ These rules always hold:
 - The accounts in `protected_users` and the account of the write access are never changed. 1-SEC asks the service for the current name before it acts. Name your emergency administrator here.
 - At most three persons are changed within an hour. A restart starts a new hour.
 
-1-SEC does not undo these actions. Turn the account on again in Keycloak or Okta. The Okta actions follow the public description of its API and were not run against a live account.
+1-SEC does not undo these actions. Turn the account on again in Keycloak, Okta or Entra ID. An account that comes from your own Active Directory must be turned off there too, or the next synchronization can turn it on again. The Okta and Entra ID actions follow the public description of their API and were not tried with a real account.
 
 ## Accounts and groups on Linux
 

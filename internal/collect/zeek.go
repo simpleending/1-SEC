@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -164,7 +165,7 @@ func zeekDNS(s *sensorState, r record) ([]*core.SecurityEvent, bool) {
 	if !ok {
 		return nil, false
 	}
-	name := sensorName(r.text("query"))
+	name := lookupName(r.text("query"))
 	if name == "" {
 		return nil, true
 	}
@@ -200,6 +201,7 @@ func zeekTLS(s *sensorState, r record) ([]*core.SecurityEvent, bool) {
 	}
 	events := []*core.SecurityEvent{p.event("tls_handshake", core.SeverityInfo, "TLS handshake with "+cmp.Or(p.name, p.dest), more...)}
 	events = append(events, s.contact(p, p.name, "TLS")...)
+	events = append(events, s.unknownAuthority(p, r)...)
 	if len(prints) == 0 {
 		return events, true
 	}
@@ -213,6 +215,24 @@ func zeekTLS(s *sensorState, r record) ([]*core.SecurityEvent, bool) {
 		events = append(events, s.zeekCert(p, cert)...)
 	}
 	return events, true
+}
+
+// zeekUnknownAuthority are the results of OpenSSL, old and new, for a chain that
+// ends at nobody whom Zeek trusts. A certificate that vouches for itself, one
+// that ran out and the other results are left to the checks of the certificate.
+var zeekUnknownAuthority = []string{"unable to get local issuer certificate", "unable to get issuer certificate", "unable to verify the first certificate",
+	"self signed certificate in certificate chain", "self-signed certificate in certificate chain"}
+
+// unknownAuthority reports a server in the internet whose certificate Zeek could
+// not trace to a known authority, when the computer inside went on all the same.
+// Inside, companies have their own authority.
+func (s *sensorState) unknownAuthority(p sensorPair, r record) []*core.SecurityEvent {
+	status := strings.ToLower(r.text("validation_status"))
+	name := cmp.Or(p.name, p.dest)
+	if r["established"] != true || !insideNetwork(p.source) || insideNetwork(p.dest) || !slices.Contains(zeekUnknownAuthority, status) || !s.once("authority "+name, 30*24*time.Hour) {
+		return nil
+	}
+	return []*core.SecurityEvent{p.event("certificate_event", core.SeverityInfo, "certificate of "+name+" from an unknown authority", "domain", name, "server_name", p.name, "chain_status", status)}
 }
 
 // zeekCertificate keeps the certificate for the handshake that names it, as this

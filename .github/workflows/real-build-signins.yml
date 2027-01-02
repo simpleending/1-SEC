@@ -1,0 +1,77 @@
+name: Real checks of more sign-ins
+
+on:
+  push:
+    branches: ["feat/v*", "test/build-signins"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-build-signins-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  journal:
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [fedora, debian]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go build -o 1sec ./cmd/1sec
+      - name: Sign-ins of real servers from the journal of ${{ matrix.system }}
+        run: bash tests/real/out_journal_container.sh ${{ matrix.system }} servers
+
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-26]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go build -o 1sec ./cmd/1sec
+      - name: SSH sign-ins from the log of macOS
+        run: sudo env ONESEC_BIN="$PWD/1sec" python3 tests/real/mac_signins.py
+
+  office:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go build -o 1sec ./cmd/1sec
+      - name: Exported records of Microsoft 365 in the documented form
+        run: env ONESEC_BIN="$PWD/1sec" python3 tests/real/office_log.py
+
+  sqlserver:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go build -o 1sec.exe ./cmd/1sec
+      - name: Sign-ins at a real SQL Server Express
+        run: python tests/real/sqlserver_windows.py

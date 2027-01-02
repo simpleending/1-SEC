@@ -36,7 +36,7 @@ func isIdentityAction(a ActionType) bool { return slices.Contains(identityAction
 
 // IdentityProviderConfig is one service under enforcement.identity_providers.
 type IdentityProviderConfig struct {
-	Type      string   `yaml:"type"`    // keycloak or okta
+	Type      string   `yaml:"type"`    // keycloak, okta or entra
 	Address   string   `yaml:"address"` // as in log_path of the collector
 	Protected []string `yaml:"protected_users"`
 	PerHour   int      `yaml:"max_people_per_hour,omitempty"`
@@ -197,8 +197,8 @@ func newIdentityGuard(cfg *EnforcementConfig) (*identityGuard, error) {
 func (ec *EnforcementConfig) identityIssues() (errs []string) {
 	for i, p := range ec.IdentityProviders {
 		where := fmt.Sprintf("enforcement.identity_providers[%d]", i)
-		if p.Type != "keycloak" && p.Type != "okta" {
-			errs = append(errs, fmt.Sprintf("%s.type %q is unknown (valid: keycloak, okta)", where, p.Type))
+		if !slices.Contains([]string{"keycloak", "okta", "entra"}, p.Type) {
+			errs = append(errs, fmt.Sprintf("%s.type %q is unknown (valid: keycloak, okta, entra)", where, p.Type))
 		}
 		if strings.TrimSpace(p.Address) == "" {
 			errs = append(errs, where+".address is missing")
@@ -225,6 +225,8 @@ func (ec *EnforcementConfig) identityIssues() (errs []string) {
 			where := fmt.Sprintf("enforcement.policies.%s.actions[%d] %s", module, i, rule.Action)
 			if len(ec.IdentityProviders) == 0 {
 				errs = append(errs, where+" needs enforcement.identity_providers")
+			} else if ActionType(rule.Action) == ActionRequireNewPassword && !slices.ContainsFunc(ec.IdentityProviders, func(p IdentityProviderConfig) bool { return p.Type != "entra" }) {
+				errs = append(errs, where+" does not work at Entra ID; use end_sessions and suspend_user")
 			}
 			if !ec.ApprovalGate.Enabled {
 				errs = append(errs, where+" needs enforcement.approval_gate.enabled: true, because a person must approve it")
@@ -293,6 +295,8 @@ func (e *IdentityExecutor) missingTarget(alert *Alert) string {
 		return "no write access is set for this sign-in service"
 	case t.isProtected(account.id, account.name):
 		return "this account is protected"
+	case t.kind == "entra" && e.action == ActionRequireNewPassword:
+		return "Entra ID asks for a new password only together with a password that somebody sets"
 	}
 	return ""
 }

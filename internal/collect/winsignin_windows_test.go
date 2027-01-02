@@ -57,6 +57,22 @@ func TestWindowsLogReading(t *testing.T) {
 			t.Errorf("went on at record %d, want %d", next, three[2])
 		}
 	}
+	// An interruption before the first new record must not bring the old ones.
+	newest := newestRecord("Application")
+	if newest <= 0 {
+		t.Fatalf("the log has records, but its newest one is %d", newest)
+	}
+	for _, start := range []int64{newest, newestRecord("1SEC-no-such-log")} {
+		again, err := reopenEventLog("Application", "*", start)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, number := range first(again, 1) {
+			if number <= newest {
+				t.Errorf("record %d was read again, the newest was %d", number, newest)
+			}
+		}
+	}
 	// Nothing new: the end of the list is no error.
 	future, err := openEventLog("Application", signInQuery, evtFutureEvents)
 	if err != nil {

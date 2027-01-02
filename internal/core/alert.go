@@ -49,6 +49,7 @@ type Alert struct {
 	names             []nameField      // until Process notes the ones that the text repeats
 	noted             storedNames      // only in the own store, never in what is sent
 	providerAccount   *providerAccount // only from our own reader of a sign-in service
+	mail              *MailPlace       // only for a surely forged mail in a mailbox that our own reader read
 	alertStreamStored bool             // only set after a local JetStream publication receipt
 	Sensor            *SensorEvidence  `json:"sensor,omitempty"`
 	ObservationOnly   bool             `json:"observation_only,omitempty"`
@@ -124,6 +125,7 @@ func NewAlert(event *SecurityEvent, title, description string) *Alert {
 		sensorAuthority:   event.sensorAuthority,
 		entities:          event.entities,
 		providerAccount:   event.providerAccount,
+		mail:              event.mail,
 		correlationTenant: eventTenant(event),
 		Subject:           eventSubject(event),
 	}

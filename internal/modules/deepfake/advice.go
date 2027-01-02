@@ -42,6 +42,21 @@ var ownAdvice = map[string][]string{
 		"If somebody signed in there, change that password and end all sessions",
 		"Block the domain and report it to its registrar",
 	},
+	"look_alike_registered": {
+		"Look at the name without signing in anywhere, and ask the registrar who is behind it",
+		"Warn the people who pay invoices, and block the name in your mail system",
+		"If the name is yours, add it to trusted_domains",
+	},
+	"mail_record_weaker": {
+		"Ask the people who look after your DNS whether they changed the record",
+		"If nobody did, change the password of the DNS provider and look at all other records",
+		"Put the record back and check it with 1sec check domain",
+	},
+	"short_link": {
+		"Do not open the link; open the site of the company yourself",
+		"Ask the sender on another channel whether the message is theirs",
+		"If somebody signed in there, change that password and end all sessions",
+	},
 	"lure_wave": {
 		"Stop the mailbox from sending and end all its sessions",
 		"Change its password and check its second factor and forwarding rules",

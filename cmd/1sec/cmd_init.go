@@ -123,7 +123,7 @@ alerts:
   #   - "https://hooks.slack.com/services/YOUR/WEBHOOK/URL"
   # outputs:                  # send alerts to a SIEM or by email, also inside your network
   #   - name: siem
-  #     type: syslog          # or splunk_hec, elasticsearch, email, pagerduty, servicenow
+  #     type: syslog          # or splunk_hec, elasticsearch, email, pagerduty, servicenow, jira
   #     address: "10.0.0.5:6514"
   #     protocol: tls
   #     format: cef

@@ -83,13 +83,17 @@ type JournalCollector struct {
 	tag, stateFile string
 	parser         *AuthLogCollector
 	skipOthers     bool     // entries without an event are expected, not unread
+	nothing        bool     // the last entry was read, and it holds no sign-in
+	name           string   // of the source
 	state          string   // first part of the name of stateFile
 	matches        []string // which entries journalctl gives
 	// read turns an entry into an event, or names a program that the entry only
 	// claims to come from.
 	read    func(fields map[string]json.RawMessage) (event *core.SecurityEvent, at time.Time, claimed string)
-	command func(ctx context.Context, args []string) *exec.Cmd // tests replace it
-	publish func(*core.SecurityEvent) bool                     // tests replace it
+	find    func() (program string, err error)
+	run     func(context.Context, *fileReader, zerolog.Logger) (int, error) // reads until its program ends
+	command func(ctx context.Context, args []string) *exec.Cmd              // tests replace it
+	publish func(*core.SecurityEvent) bool                                  // tests replace it
 
 	position, saved string // a cursor, or "@seconds" before the first entry
 	rejected        uint64
@@ -101,7 +105,7 @@ func NewJournalCollector(tag string) *JournalCollector {
 		tag = "authlog"
 	}
 	parser := NewAuthLogCollector("journal", tag)
-	return &JournalCollector{tag: tag, parser: parser, state: "journald",
+	c := &JournalCollector{tag: tag, parser: parser, name: "journald:system", state: "journald", find: journalctl,
 		matches: []string{"SYSLOG_FACILITY=4", "SYSLOG_FACILITY=10"}, // what auth.log receives
 		read: func(fields map[string]json.RawMessage) (*core.SecurityEvent, time.Time, string) {
 			line, at, claimed := journalAuthLine(fields)
@@ -110,9 +114,11 @@ func NewJournalCollector(tag string) *JournalCollector {
 			}
 			return parser.parseLine(line), at, ""
 		}}
+	c.run = c.follow
+	return c
 }
 
-func (c *JournalCollector) Name() string { return "journald:system" }
+func (c *JournalCollector) Name() string { return c.name }
 
 func (c *JournalCollector) useCheckpointDir(dir string) {
 	if dir != "" {
@@ -160,7 +166,7 @@ func JournalProblem() error {
 
 func (c *JournalCollector) Start(ctx context.Context, bus *core.EventBus, logger zerolog.Logger) error {
 	if c.command == nil {
-		program, err := journalctl()
+		program, err := c.find()
 		if err != nil {
 			return err
 		}
@@ -189,7 +195,7 @@ func (c *JournalCollector) Start(ctx context.Context, bus *core.EventBus, logger
 		delay := journalRestart
 		for {
 			started := time.Now()
-			read, err := c.follow(ctx, evidence, logger)
+			read, err := c.run(ctx, evidence, logger)
 			c.savePosition(logger)
 			if ctx.Err() != nil {
 				return
@@ -359,6 +365,7 @@ func (c *JournalCollector) entry(data []byte, evidence *fileReader, logger zerol
 		logger.Warn().Msg("a journal entry that is too long or unreadable was skipped")
 		return true
 	}
+	c.nothing = false
 	event, at, claimed := c.read(fields)
 	if event == nil && claimed != "" {
 		// Somebody wrote in the name of a sign-in program, or the program ended
@@ -380,7 +387,7 @@ func (c *JournalCollector) entry(data []byte, evidence *fileReader, logger zerol
 			return false
 		}
 	}
-	evidence.line(published && !core.IsCut(event) || c.skipOthers && event == nil)
+	evidence.line(published && !core.IsCut(event) || (c.skipOthers || c.nothing) && event == nil)
 	var cursor string
 	if json.Unmarshal(fields["__CURSOR"], &cursor) == nil && journalPosition.MatchString(cursor) {
 		c.position = cursor
@@ -403,12 +410,16 @@ func journalTime(fields map[string]json.RawMessage) time.Time {
 	return time.Time{}
 }
 
+func journalExe(fields map[string]json.RawMessage) string {
+	return strings.TrimSuffix(journalText(fields, "_EXE"), " (deleted)") // replaced by an update
+}
+
 // journalTrusted gives the program that wrote an entry, from the fields only
 // the journal can set.
 func journalTrusted(fields map[string]json.RawMessage) string {
 	comm := journalText(fields, "_COMM")
 	program, known := journalPrograms[comm]
-	exe := strings.TrimSuffix(journalText(fields, "_EXE"), " (deleted)") // replaced by an update
+	exe := journalExe(fields)
 	if !known || !slices.Contains(program.files, path.Base(exe)) || !slices.Contains(journalProgramDirs, path.Dir(exe)) {
 		return ""
 	}
@@ -434,7 +445,18 @@ func journalAuthLine(fields map[string]json.RawMessage) (line string, at time.Ti
 		}
 		return "", at, claimed
 	}
-	message := journalText(fields, "MESSAGE")
+	message, whole := journalMessage(fields)
+	if !whole {
+		return "", at, program
+	}
+	at = journalTime(fields)
+	return journalLine(fields, program, message, at), at, ""
+}
+
+// journalMessage gives the text of an entry, on one line. journalctl leaves out
+// very long texts.
+func journalMessage(fields map[string]json.RawMessage) (message string, whole bool) {
+	message = journalText(fields, "MESSAGE")
 	if message == "" { // bytes that are not text come as numbers
 		var numbers []uint16
 		if json.Unmarshal(fields["MESSAGE"], &numbers) == nil && len(numbers) <= maxJournalMessage {
@@ -445,11 +467,11 @@ func journalAuthLine(fields map[string]json.RawMessage) (line string, at time.Ti
 			message = strings.ToValidUTF8(string(b), "?")
 		}
 	}
-	if message == "" || len(message) > maxJournalMessage {
-		return "", at, program // journalctl gives no text for very long messages
-	}
-	at = journalTime(fields)
-	stamp := at
+	return escapeControls(message), message != "" && len(message) <= maxJournalMessage
+}
+
+// journalLine writes an entry as syslog writes it into a file.
+func journalLine(fields map[string]json.RawMessage, program, message string, stamp time.Time) string {
 	if stamp.IsZero() {
 		stamp = time.Now()
 	}
@@ -463,8 +485,7 @@ func journalAuthLine(fields map[string]json.RawMessage) (line string, at time.Ti
 	if host == "" {
 		host = "localhost"
 	}
-	return fmt.Sprintf("%s %s %s%s: %s", stamp.Format("2006-01-02T15:04:05.000000-07:00"), host, program, pid,
-		escapeControls(message)), at, ""
+	return fmt.Sprintf("%s %s %s%s: %s", stamp.Format("2006-01-02T15:04:05.000000-07:00"), host, program, pid, message)
 }
 
 // escapeControls writes control characters as rsyslog does, so that one entry

@@ -3,6 +3,9 @@
 No adapter: the engine reads the realm itself, with a client that may only look. A second client
 may change users. Two engine runs share one folder, the first one with dry_run.
 
+Three people also travel. The country list is a file of two lines, and the first
+sign-ins are moved 20 days back in the saved file, because nobody can wait here.
+
 Needs: docker, ONESEC_BIN.
 """
 import base64
@@ -24,6 +27,7 @@ ROW, REALM = "KEYCLOAK-reader", "built-in"
 PATH = f"/admin/realms/{REALM}"
 OFFICE = "10.20.0.21"
 STRANGERS = {"ana": "203.0.113.61", "ben": "203.0.113.62", "cho": "203.0.113.63", "boss": "203.0.113.64"}
+ABROAD = {"eve": "198.18.1.9", "finn": "198.18.2.9", "gus": "198.18.3.9"}  # the list below calls this Japan
 POLL = 150  # the engine asks once a minute
 
 
@@ -51,7 +55,7 @@ class Company:
         self.writer = self.client("onesec-write", "manage-users", "view-users")
         for name in ("ana", "ben", "cho", "boss"):
             self.ids[name] = self.person(name, True)
-        for name in ("old.account", "dora"):
+        for name in ("old.account", "dora", *ABROAD):
             self.ids[name] = self.person(name, False)
 
     def client(self, name, *roles):
@@ -143,7 +147,8 @@ def engine_for(folder, dry_run):
     data = os.path.join(folder, "data")
     os.makedirs(data, mode=0o700, exist_ok=True)
     engine = Engine(folder=folder, name="dry" if dry_run else "live", modules={
-        "auth_fortress": {"sign_in_history": {"enabled": True, "state_file": os.path.join(data, "history.json")}},
+        "auth_fortress": {"sign_in_history": {"enabled": True, "state_file": os.path.join(data, "history.json"),
+                                                "ip_country_file": os.path.join(folder, "countries.csv")}},
         "identity_monitor": {"account_lifecycle": {"enabled": True, "state_file": os.path.join(data, "accounts.json"), "dormant_days": 90}},
     }, extra={
         "enforcement": {
@@ -181,6 +186,10 @@ def first_run(kc, company, folder):
         loud = [f"{a['severity']} {a['type']}: {a['description']}" for a in engine.alerts()
                 if a["id"] not in before and a["severity"] in ("MEDIUM", "HIGH", "CRITICAL") and a["module"] in ("auth_fortress", "identity_monitor")]
         check(ROW, read and not loud, f"32 ordinary sign-ins: {handled(engine) - at_start} events read, want nothing of MEDIUM or worse, got {loud}")
+        at_start = handled(engine)
+        company.usual(*ABROAD)
+        if not wait(lambda: handled(engine) >= at_start + 6 * len(ABROAD), POLL, 2):
+            raise RuntimeError("the sign-ins of the travellers were not read")
 
         company.take_over("ana", typed="ANA@corp.example")
         kc.give_realm_admin(REALM, company.ids["dora"])
@@ -219,13 +228,45 @@ def months_later(folder):
                     account[field] = (datetime.fromisoformat(at) - timedelta(days=200)).isoformat()
     with open(path, "w") as f:
         json.dump(state, f)
+    history = os.path.join(folder, "data", "history.json")
+    with open(history) as f:
+        state = json.load(f)
+    for person in state["people"].values():  # days since 1970; the last sign-in was yesterday
+        person["first"] -= 20
+        for item in (person.get("networks") or []) + (person.get("countries") or []):
+            item["f"], item["l"] = item["f"] - 20, item["l"] - 1
+    with open(history, "w") as f:
+        json.dump(state, f)
     rights = os.stat(path).st_mode & 0o777
     check(ROW, moved == 1 and rights == 0o600, f"old.account is in the saved file once: {moved}; the file has rights {oct(rights)}")
+
+
+def travel(kc, company, engine):
+    """eve is at the office and abroad within a minute, finn was at the office yesterday,
+    and somebody guesses the password of gus from abroad."""
+    company.sign_in("eve", OFFICE, with_code=False)
+    company.sign_in("eve", ABROAD["eve"], with_code=False)
+    company.sign_in("finn", ABROAD["finn"], with_code=False)
+    for _ in range(3):
+        status, answer = kc.grant(REALM, ABROAD["gus"], grant_type="password", username="gus", password="not the password", scope="openid")
+        if (answer.get("error"), answer.get("error_description")) != ("invalid_grant", "Invalid user credentials"):
+            raise RuntimeError(f"Keycloak answers {status} {answer} to a wrong password")
+    company.sign_in("gus", ABROAD["gus"], with_code=False)
+    expect(engine, "abroad within a minute", "distant_login", "eve", ("MEDIUM",), company.ids["eve"])
+    expect(engine, "abroad a day later", "new_sign_in_place", "finn", ("LOW",), company.ids["finn"])
+    expect(engine, "abroad after three wrong passwords", "new_sign_in_place", "gus", ("MEDIUM",), company.ids["gus"])
+    far = [n for n in ("finn", "gus") if alerts(engine, "distant_login", n, company.ids[n])]
+    check(ROW, not far, f"nobody else travelled too fast: {far or 'nobody'}")
+    shown = sh(BIN, "alerts", "people", "--json", "--config", engine.path, env=engine.env(), cwd=engine.folder, check_exit=False)
+    order = [next((n for n in ABROAD if company.ids[n] in (p["id"], p.get("name")) or p.get("name") == n), None) for p in json.loads(shown.stdout)["people"]]
+    order = [n for n in order if n]
+    check(ROW, order[-1:] == ["finn"] and set(order) == set(ABROAD), f"1sec alerts people puts the one with the weakest sign last: {order}")
 
 
 def second_run(kc, company, folder, told):
     engine = engine_for(folder, dry_run=False)
     with engine:
+        travel(kc, company, engine)
         company.usual("old.account")
         expect(engine, "an account that nobody used for 200 days", "dormant_account_active", "old.account", ("MEDIUM",))
         check(ROW, not {a["id"] for a in alerts(engine, "mfa_removed", "ana")} - told, "after the restart, old events are not read a second time")
@@ -286,6 +327,8 @@ def main():
         os.environ.update(zip(("KEYCLOAK_CLIENT_ID", "KEYCLOAK_CLIENT_SECRET"), company.reader))
         os.environ.update(zip(("KEYCLOAK_WRITE_CLIENT_ID", "KEYCLOAK_WRITE_CLIENT_SECRET"), company.writer))
         folder = tempfile.mkdtemp(prefix="onesec-")
+        with open(os.path.join(folder, "countries.csv"), "w") as f:
+            f.write("10.20.0.0,10.20.0.255,DE\n198.18.0.0,198.19.255.255,JP\n")
         told = first_run(kc, company, folder)
         months_later(folder)
         second_run(kc, company, folder, told)

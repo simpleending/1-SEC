@@ -57,6 +57,12 @@ type entraRow struct {
 	Together  string        `json:"correlationId"`
 	Initiator entraActor    `json:"initiatedBy"`
 	Targets   []entraTarget `json:"targetResources"`
+
+	// A riskDetection. Microsoft finds many of these only after the sign-in.
+	Finding   string    `json:"riskEventType"`
+	Detected  time.Time `json:"detectedDateTime"`
+	RiskLevel string    `json:"riskLevel"`
+	RiskState string    `json:"riskState"`
 }
 
 type entraActor struct {
@@ -85,6 +91,9 @@ type entraTarget struct {
 }
 
 func (r *entraRow) time() time.Time {
+	if r.Finding != "" {
+		return r.Detected
+	}
 	if r.Activity != "" {
 		return r.At
 	}
@@ -160,6 +169,9 @@ func (m *entraMapper) event(kind string, severity core.Severity, details map[str
 
 // read gives the one event of a record, or nil for daily work.
 func (m *entraMapper) read(row *entraRow) *core.SecurityEvent {
+	if row.Finding != "" {
+		return m.finding(row)
+	}
 	if row.Activity != "" {
 		return m.change(row)
 	}
@@ -167,6 +179,44 @@ func (m *entraMapper) read(row *entraRow) *core.SecurityEvent {
 		return nil
 	}
 	return m.signIn(row)
+}
+
+// entraFindings are the findings of Microsoft with their own alert. The others
+// only raise the risk level of a sign-in. The names are those of
+// https://learn.microsoft.com/en-us/entra/id-protection/concept-identity-protection-risks
+var entraFindings = []struct{ name, warning string }{
+	{"attackerinTheMiddle", "attacker_in_the_middle"},
+	{"anomalousToken", "stolen_token"},
+	{"leakedCredentials", "leaked_password"},
+}
+
+func entraWarning(found ...string) string {
+	for _, known := range entraFindings {
+		if slices.ContainsFunc(found, func(name string) bool { return strings.EqualFold(name, known.name) }) {
+			return known.warning
+		}
+	}
+	return ""
+}
+
+func entraRisk(level string) string {
+	if level = strings.ToLower(level); level == "low" || level == "medium" || level == "high" {
+		return level
+	}
+	return "" // "hidden" without the licence for it
+}
+
+func (m *entraMapper) finding(row *entraRow) *core.SecurityEvent {
+	warning := entraWarning(row.Finding)
+	switch strings.ToLower(row.RiskState) {
+	case "confirmedsafe", "remediated", "dismissed":
+		return nil // somebody dealt with it
+	}
+	if warning == "" || row.User == "" {
+		return nil
+	}
+	return m.event("provider_warning", core.SeverityInfo, map[string]string{"warning": warning, "user_id": row.User, "username": row.Name,
+		"risk_level": entraRisk(row.RiskLevel), "country": cmp.Or(core.CountryCode(row.Place.Country), row.Place.Country)}, row)
 }
 
 func (m *entraMapper) signIn(row *entraRow) *core.SecurityEvent {
@@ -178,12 +228,8 @@ func (m *entraMapper) signIn(row *entraRow) *core.SecurityEvent {
 	if row.Interactive != nil && !*row.Interactive && !core.LegacySignInClient(row.Client) && !strings.EqualFold(row.Protocol, "ropc") && !slices.Contains(entraRefused, code) {
 		return nil
 	}
-	risk := strings.ToLower(row.Risk)
-	if risk != "low" && risk != "medium" && risk != "high" {
-		risk = "" // "hidden" without the licence for it
-	}
 	details := map[string]string{"user_id": row.User, "username": row.Name, "app_name": row.App, "app_id": row.AppID, "client_app": row.Client,
-		"authentication_protocol": row.Protocol, "risk_level": risk, "country": cmp.Or(core.CountryCode(row.Place.Country), row.Place.Country), "result_code": code}
+		"authentication_protocol": row.Protocol, "risk_level": entraRisk(row.Risk), "country": cmp.Or(core.CountryCode(row.Place.Country), row.Place.Country), "result_code": code}
 	kind, severity := "auth_attempt", core.SeverityInfo
 	switch {
 	case worked:
@@ -202,8 +248,8 @@ func (m *entraMapper) signIn(row *entraRow) *core.SecurityEvent {
 	if !worked {
 		details["reason"] = cmp.Or(oktaLabel(row.Status.Details), oktaLabel(row.Status.Reason))
 	}
-	if slices.Contains(row.RiskTypes, "leakedCredentials") {
-		details["warning"] = "leaked_password"
+	if warning := entraWarning(row.RiskTypes...); worked || warning == "leaked_password" {
+		details["warning"] = warning
 	}
 	event := m.event(kind, severity, details, row)
 	if at := row.Place.Point; at.Lat != nil && at.Lon != nil && (*at.Lat != 0 || *at.Lon != 0) {

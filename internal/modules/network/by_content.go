@@ -198,7 +198,8 @@ type upload struct {
 func newUploadWatch() *uploadWatch {
 	usual, _ := lru.New[string, *usualPlace](8192)
 	recent, _ := lru.New[[2]string, *upload](16384)
-	return &uploadWatch{began: time.Now(), usual: usual, recent: recent}
+	// Round(0) keeps only the clock of the wall: the other one stands still while a laptop sleeps.
+	return &uploadWatch{began: time.Now().Round(0), usual: usual, recent: recent}
 }
 
 // record returns the day's total once, when it becomes large. It stays silent
@@ -206,7 +207,7 @@ func newUploadWatch() *uploadWatch {
 func (w *uploadWatch) record(source, place string, sent float64) float64 {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	now := time.Now()
+	now := time.Now().Round(0)
 	key := [2]string{source, place}
 	u, ok := w.recent.Get(key)
 	if !ok || now.Sub(u.since) > 24*time.Hour {

@@ -31,6 +31,16 @@ var ownAdvice = map[string][]string{
 		"End the sessions and change the password if nobody answers",
 		"Close accounts that nobody needs: 1sec check --accounts lists them",
 	},
+	"mailbox_right": {
+		"Ask the owner of the mailbox and the person who gave the right",
+		"Take it away if nobody needs it: Remove-MailboxPermission in Exchange",
+		"Look at what was read or sent since then",
+	},
+	"open_link": {
+		"Ask the person whether the file may be public",
+		"Remove the link, or limit it to people of your company",
+		"Set in SharePoint whether such links are allowed, and that they end by themselves",
+	},
 	"self_privilege_grant": {
 		"Take the right away and keep the account locked until you spoke to the person",
 		"Look at what the account did with it",

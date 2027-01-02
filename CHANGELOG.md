@@ -106,6 +106,15 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 - Samba audit lines are no longer read as sign-ins because of a file name.
 - New: `containers: [name]` on a source of the type `nginx`, `haproxy`, `auth` or `json` reads [what Docker containers print](docs/connect-your-systems.md#logs-of-docker-containers).
 - New: [sign-ins and identities](docs/identity.md). 1-SEC reads Keycloak and Entra directly, and more of Okta. It reports sign-ins from a new country with a new device, removed second factors and accounts that nobody uses. `1sec check --accounts` looks at the accounts of this computer and of AWS, and `1sec check --passwords` looks up password hashes in a public list of leaks. After an approval, 1-SEC can end sessions, suspend a user or ask for a new password at Keycloak and Okta.
+- New: [`programs` of the `journald` source](docs/connect-your-systems.md#sign-ins-from-the-systemd-journal) reads the sign-ins of Postfix, Dovecot, PostgreSQL, MySQL, MariaDB, OpenVPN, vsftpd and ProFTPD from the systemd journal. Off until you name them.
+- New: the source [`macos_signins`](docs/connect-your-systems.md#ssh-sign-ins-on-a-mac) reads SSH sign-ins on a Mac from the log of macOS. Off until you add it.
+- New: refused and accepted [sign-ins at Microsoft SQL Server](docs/connect-your-systems.md#the-event-logs-of-windows) from the event log of Windows, with the group `sqlserver` of `windows_events`. Off until you name it.
+- New: [`1sec check --accounts`](docs/host-check.md) also reads Microsoft Entra ID: last sign-in, second factor, administrators and the age of app secrets. Not yet tried with a real account.
+- New: after an approval, 1-SEC can [end the sessions of a person or turn the account off at Entra ID](docs/identity.md#end-sessions-or-stop-an-account). Off until you set it up. Not yet tried with a real account.
+- New: what Microsoft finds after a sign-in, such as a fake page between the person and Microsoft or a stolen session, has its own alert. The app of the source `entra` needs `IdentityRiskEvent.Read.All` for it.
+- New: the source [`office365`](docs/identity.md#microsoft-365) reads the audit log of Microsoft 365 and reports mail rules that hide or send away mail, rights to mailboxes and links that open files to everybody. The `json` collector reads the same records from exported files. Off until you add it, and not yet tried with a real account.
+- Fixed: a whole JSON file that starts with a byte order mark, as PowerShell writes it, is read.
+- Fixed: accepted sign-ins of Dovecot 2.4 were not read, because it writes them in other words.
 - New: the source `auth` and the syslog input also read [sign-ins of PostgreSQL, MySQL, MariaDB, Dovecot, Postfix, OpenVPN, vsftpd and ProFTPD](docs/connect-your-systems.md#sign-ins-of-databases-mail-vpn-and-ftp-servers).
 - Fixed: an address on your list, or from a special-use range, no longer raises one alert for each event. It is told again after a minute, or after ten minutes.
 - Fixed: two sign-in services with different delays no longer reset each other's count of wrong passwords.
@@ -142,10 +151,12 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 - New: the syslog input takes [TLS connections](docs/network-logs.md#syslog-over-tls) (`syslog.tls_port`), also with certificates of the senders.
 - `blocked_countries` and `geo_mode` of `network_guardian` now work for the addresses in your logs, with [a country file that you download](docs/network-logs.md#visitors-from-countries-that-you-do-not-expect). Before, they only compared events that named a country.
 - New: plants and devices. 1-SEC can [remember the devices](docs/optional-checks.md) in your network logs (`1sec devices`), learn who talks to each controller and report new partners, check which zones may talk to each other, and raise an alert when a value is written outside your own limits. It reports and does not stop an order.
+- New: [security advisories](docs/optional-checks.md#check-devices-against-an-inventory-and-vendor-advisories) are also compared with the devices that your network logs show (`device_list` with `csaf_advisories`), not only with your own file.
 - New: one alert when [a device that you named as important goes silent](docs/optional-checks.md#hear-when-an-important-device-goes-silent) (`important_devices`).
 - One sender that gives a dangerous order to many controllers raises one alert at once and one sum that names the others.
 - What 1-SEC learned about a controller stays with its address when another device claims that address. Plants with public addresses are judged by the `zones` setting.
 - Full device and contact lists stay useful, and an alert says when the device list is full. A new device list raises no new-device alerts from network logs on its first day.
+- New: with [Suricata or Zeek](docs/network-logs.md), an own server whose certificate becomes valid only later gives an alert, and with Zeek also a server in the internet whose certificate no known authority signed.
 - Suricata and Zeek sources also read industrial records: Modbus, DNP3, CIP, MQTT, DHCP and ARP from Suricata, and Modbus, DNP3, DHCP, S7, CIP, BACnet and OPC UA from Zeek. Some need the free add-ons of CISA. An existing source can raise new alerts because of this.
 - Version ranges in the advisories of device makers are compared now. A device that was `unknown` can become `affected`, `fixed` or `version_not_listed`.
 - Network Guardian reports a computer that looks up many names that do not exist. Threat lists can also hold names, TLS fingerprints and checksums, and can be downloaded on a schedule.
@@ -217,10 +228,14 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 - Mail: one crafted message or a very large record can no longer stop the messages behind it, large DMARC reports need little memory, and slow attachments have a fixed limit. Records that are too large for the engine are shortened, marked and counted for every source.
 - New: the optional source [`mail`](docs/connect-your-systems.md#read-mail-from-a-folder) follows a Maildir or a folder of `.eml` files. Deepfake Shield reports your own domain used without proof, look-alike names and links, a colleague's name on another address, risky attachments and media marked as made by AI.
 - New: the source `imap` reads new mail [from a mailbox on a mail server](docs/connect-your-systems.md#read-mail-from-a-mailbox), for mail that is with a provider. It changes nothing in the mailbox.
+- New: 1-SEC can [move surely forged mail](docs/connect-your-systems.md#move-forged-mail-out-of-the-inbox) from the inbox to the folder `1-SEC suspicious` over IMAP (`move: true` and the action `move_mail`). Off by default, at most 20 an hour, and `1sec enforce undo` puts a message back.
+- New: with `mail.watch_domains`, 1-SEC [looks once a day](docs/optional-checks.md#let-the-engine-look-once-a-day) for new look-alike names of your domain that can receive mail, and for SPF, DMARC and MTA-STS records that became weaker. Off by default.
+- New: a short link in a mail gives an alert only together with another sign, such as a failed sender check. 1-SEC never opens the link.
 - The alert "AI-Generated Phishing Detected" is now called "Message With Phishing Signs". It is Medium from words alone, High when the sender check failed, and never Critical. Its type `ai_phishing` is unchanged.
 
 ### Alerts, incidents and daily use
 
+- New: alerts can open [issues in Jira](docs/connect-your-systems.md#incidents-in-pagerduty-and-tickets-in-servicenow-or-jira), in the cloud or on your own server (`type: jira`). One issue for each alert, with an hourly limit. Tested with a stand-in, not with a real account.
 - New: `1sec service install` lets systemd, launchd or Windows [start 1-SEC and keep it running](docs/service.md). It shows every step first, only warns until you change the settings, and can be removed completely. `1sec up --log-file` writes a log with a size limit.
 - New: a recipe for deb and rpm packages in `packaging/linux`. Installing a package starts nothing.
 - New: `GET /api/v1/metrics/prometheus` gives the numbers of the engine to Prometheus. It always needs a key.
@@ -247,7 +262,7 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 - [Send alerts to a log system](docs/connect-your-systems.md#send-alerts-to-a-log-system-siem) with `alerts.outputs`: syslog over UDP, TCP or TLS in CEF, LEEF or JSON, Splunk HTTP Event Collector, and Elasticsearch or OpenSearch. The server may be inside your network. It is off by default and set only in the settings file.
 - [Alerts by email](docs/connect-your-systems.md#alerts-by-email): an `email` output sends alerts over SMTP with required TLS. The first alert goes at once, later ones are grouped, and an hourly limit applies.
 - New: `report: weekly` or `daily` at an email output adds a [regular report](docs/connect-your-systems.md#alerts-by-email). It counts the alerts by kind, names what is still open, and comes on quiet days too.
-- New: alert outputs for [PagerDuty and ServiceNow](docs/connect-your-systems.md#incidents-in-pagerduty-and-tickets-in-servicenow). PagerDuty also follows when an alert is acknowledged, closed or reopened. ServiceNow gets one ticket for each alert, also after a lost answer. Both have an hourly limit for each severity. Tested against stand-ins only.
+- New: alert outputs for [PagerDuty and ServiceNow](docs/connect-your-systems.md#incidents-in-pagerduty-and-tickets-in-servicenow-or-jira). PagerDuty also follows when an alert is acknowledged, closed or reopened. ServiceNow gets one ticket for each alert, also after a lost answer. Both have an hourly limit for each severity. Tested against stand-ins only.
 - Fixed: an alert that was closed while PagerDuty did not answer no longer calls anybody afterwards, reminders about an alert stay in its incident, and a failed search at ServiceNow no longer leads to a second ticket.
 - The terminal dashboard shows delivery counts on a busy engine, and those of alert webhooks. Before, they became "unknown" after about 80 deliveries.
 - The log no longer holds full webhook addresses, only the name of the receiver. Addresses of chat services contain a secret.

@@ -3,6 +3,7 @@
 # not belong here: add it to nameKinds in internal/core/alert_names.go.
 
 # Kinds, methods, numbers, answers, programs, packages, models and roles.
+mail_rule mail_rule_for mail_rule_of mailbox_right shared_with chain_status days_until_valid
 ServiceName TicketEncryptionType accept_header access access_mask access_rights access_type account_kind account_type acl action added_dependencies
 alg algorithm amount ancestors annotations anonymizer anonymous_proxy app app_name apparmor_policy apparmor_profile application approval_given
 approval_required approval_status artifact_name asn_type assistant attack_chain attack_phase attestation attestation_verified audio_format auth_flow auth_method

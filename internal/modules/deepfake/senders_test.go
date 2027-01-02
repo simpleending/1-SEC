@@ -306,3 +306,30 @@ func TestEveryKindOfLookAlikeIsNoticed(t *testing.T) {
 		}
 	}
 }
+
+func TestShortLinkNeedsAnotherSign(t *testing.T) {
+	link := " https://bit.ly/3xYz12"
+	for name, e := range map[string]*core.SecurityEvent{
+		"wants a password, unknown": letter("x@shop.example", passes("shop.example"), "Notice", "Verify your password:"+link),
+		"wants money, not checked":  letter("x@shop.example", "", "Invoice", "The payment is overdue. HTTPS://WWW.TinyURL.com/abcd"),
+		"failed check":              letter("x@shop.example", "spf=fail; dmarc=fail (p=none)", "Hello", "Have a look."+link),
+	} {
+		got, n := judgedWith(t, nil, e, e)
+		if got["short_link"] != core.SeverityMedium {
+			t.Errorf("%s: %v (%d)", name, got, n)
+		}
+	}
+	for name, e := range map[string]*core.SecurityEvent{
+		"newsletter":       letter("news@shop.example", passes("shop.example"), "News", "Sign in and get a refund."+link, "List-Unsubscribe: <https://shop.example/u>"),
+		"no request":       letter("x@shop.example", passes("shop.example"), "Photos", "The photos of Sunday."+link),
+		"colleague":        letter("tom@harborline.example", passes("harborline.example"), "Invoice", "The invoice is here."+link),
+		"home page":        letter("x@shop.example", "", "Invoice", "We pay for https://bit.ly/ and you get an invoice."),
+		"no short link":    letter("x@shop.example", "", "Invoice", "The invoice: https://shop.example/3xYz12"),
+		"similar name":     letter("x@shop.example", "", "Invoice", "The invoice: https://rabbit.ly/3xYz12"),
+		"one company only": letter("x@shop.example", "", "Invoice", "The invoice: https://aka.ms/3xYz12"),
+	} {
+		if got, _ := judgedWith(t, nil, e); got["short_link"] > 0 {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}

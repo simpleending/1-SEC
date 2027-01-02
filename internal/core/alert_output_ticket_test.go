@@ -191,6 +191,11 @@ func TestTicketOutputSettings(t *testing.T) {
 		"no instance":                {OutputConfig{Type: "servicenow", TokenEnv: "K"}, "https://"},
 		"plain http":                 {OutputConfig{Type: "servicenow", TokenEnv: "K", URL: "http://corp.service-now.com"}, "https"},
 		"auth":                       {OutputConfig{Type: "servicenow", TokenEnv: "K", URL: "https://corp.service-now.com", Auth: "apikey"}, "basic or bearer"},
+		"jira":                       {OutputConfig{Type: "jira", TokenEnv: "K", URL: "https://corp.atlassian.net", Project: "SEC", IssueType: "Security Incident"}, ""},
+		"jira without a project":     {OutputConfig{Type: "jira", TokenEnv: "K", URL: "https://corp.atlassian.net"}, "project"},
+		"a project by its name":      {OutputConfig{Type: "jira", TokenEnv: "K", URL: "https://corp.atlassian.net", Project: `S" OR x`}, "project"},
+		"a full address":             {OutputConfig{Type: "jira", TokenEnv: "K", URL: "https://corp.atlassian.net/rest/api/3/issue", Project: "SEC"}, "start of the address"},
+		"project is for jira":        {OutputConfig{Type: "servicenow", TokenEnv: "K", URL: "https://corp.service-now.com", Project: "SEC"}, "not a setting"},
 		"severity":                   {OutputConfig{Type: "servicenow", TokenEnv: "K", URL: "https://corp.service-now.com", MinSeverity: "bad"}, "min_severity"},
 		"limit":                      {OutputConfig{Type: "pagerduty", TokenEnv: "K", MaxPerHour: 5000}, "max_per_hour"},
 	} {

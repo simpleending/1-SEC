@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -21,7 +22,7 @@ func cmdEnforceUndo(args []string) {
 	apiKey := fs.String("api-key", "", "API key")
 	parseAnywhere(fs, args)
 	if fs.NArg() != 1 {
-		errorf("name one blocked address or range, for example: 1sec enforce undo 203.0.113.5")
+		errorf("name one blocked address, range or moved mail, for example: 1sec enforce undo 203.0.113.5")
 	}
 	*configPath = envConfig(*configPath)
 	base := apiBase(*configPath, envHost(*host), envPort(*port))
@@ -31,6 +32,13 @@ func cmdEnforceUndo(args []string) {
 }
 
 func undoBlock(base, key, address string, out io.Writer) error {
+	if strings.HasPrefix(address, core.MailIDPrefix) {
+		if _, err := apiPost(base+"/api/v1/enforce/rollback/"+url.PathEscape(address), nil, key, 70*time.Second); err != nil {
+			return fmt.Errorf("the mail could not be put back: %w", err)
+		}
+		fmt.Fprintf(out, "%s The mail is back in its mailbox. 1-SEC does not move it again.\n", green("✓"))
+		return nil
+	}
 	wanted, err := core.ParseAddressRange(address)
 	if err != nil {
 		return fmt.Errorf("%q is not an address such as 203.0.113.5 or a range such as 203.0.113.0/24", shortLine(address, 60))

@@ -105,6 +105,12 @@ func TestEntraSignIns(t *testing.T) {
 	if e := entraEvents(t, entraSignIn(`"riskEventTypes_v2":[]`, `"riskEventTypes_v2":["leakedCredentials"]`)); len(e) != 1 || e[0].Type != "auth_success" || e[0].Details["warning"] != "leaked_password" {
 		t.Error(e)
 	}
+	if e := entraEvents(t, entraSignIn(`"riskEventTypes_v2":[]`, `"riskEventTypes_v2":["unfamiliarFeatures","anomalousToken","attackerinTheMiddle"]`)); len(e) != 1 || e[0].Details["warning"] != "attacker_in_the_middle" {
+		t.Error("the worst finding counts", e)
+	}
+	if e := entraEvents(t, entraSignIn(`"riskEventTypes_v2":[]`, `"riskEventTypes_v2":["anomalousToken"]`, `"errorCode":0`, `"errorCode":53003`)); len(e) != 1 || e[0].Details["warning"] != nil {
+		t.Error("nobody got in", e)
+	}
 }
 
 func TestEntraChanges(t *testing.T) {

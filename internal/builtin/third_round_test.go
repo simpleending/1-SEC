@@ -133,6 +133,8 @@ func TestThirdRoundMessages(t *testing.T) {
 		story("remote control tool", "CRITICAL attack_tool_certificate", tls(fields{"issuer": "CN=Major Cobalt Strike, O=cobaltstrike"})),
 		story("old but accepted protection", "", tls(fields{"cipher_suite": "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256", "key_exchange": "ECDHE"})),
 		story("expiry not known", "", said("cert_expiry", "", fields{"domain": "a.example", "days_until_expiry": "unknown"})),
+		story("begins tomorrow", "MEDIUM cert_not_yet_valid", said("certificate_event", "", fields{"domain": "a.example", "issuer": "CN=CA", "days_until_valid": 1.0, "days_until_expiry": 364.0})),
+		story("nobody vouches for it", "LOW cert_unknown_authority", said("certificate_event", "10.0.0.5", fields{"domain": "a.example", "server_name": "a.example", "chain_status": "unable to get local issuer certificate"})),
 		story("expired yesterday", "CRITICAL cert_expiry", said("cert_expiry", "", fields{"domain": "a.example", "days_until_expiry": -1.0})),
 	})
 }

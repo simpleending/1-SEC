@@ -63,6 +63,8 @@ var nameKinds = []struct {
 	{"user", regexp.MustCompile(`(?:^|_)(?:user|username|login|account|actor|owner|operator|author|approver|requester|caller|sender|recipient|employee|person|subject|subject_alt_name|san|signer|upn|e?mail|email_address|phone|phone_number|mailbox|principal|identity|member|display_name|target_?user_?name)s?(?:_id|_name|_email|_account)?s?$|_by$|^name_id$|^user_sid$|^(?:email_)?from$|^to$`)},
 	{"host", regexp.MustCompile(`(?:^|_)(?:host|hostname|website|computer|workstation|machine|server|device|asset|station|terminal|controller|domain|sensor)s?(?:_id|_name)?s?$`)},
 	{"resource", regexp.MustCompile(`(?:^|_)(?:resource|share|cluster|bucket|vm|datastore|database|namespace|tenant|organi[sz]ation|team|project|repository|repo|dataset|pipeline|component|agent|site|substation|zone|segment|workload|target|destination|location|container|pod|function|object|target_service|group)(?:_id|_name)?s?$|^(?:name|task_name|parent_id|old_name|new_name|issuer|src_zone|dst_zone|delegate_to|delegation_chain|key_label|backup_name|restore_name|key_name)$|(?:^|_)spn$|^sname$`)},
+	{"user", regexp.MustCompile(`^forward_to$`)},
+	{"resource", regexp.MustCompile(`^shared_file$`)},
 }
 
 // knownFields remembers what was found out about the names of fields. A sender

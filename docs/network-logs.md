@@ -139,12 +139,14 @@ What 1-SEC does with the records:
 | Alerts of Suricata, notices and list matches of Zeek | Shown once as "Rule Match From Another Security Tool", with the name of the tool and its rule. From MEDIUM up they give an alert |
 | Connections | Scans, calls to a server on a timer, large uploads, one computer that reaches very many others |
 | Name lookups | Tunnels, generated names, a computer that asks for 100 or more different domains that do not exist within ten minutes |
-| TLS, certificates, the name of a web server | Old TLS and weak ciphers, certificates of attack tools and of programs that read traffic, expiry (own servers only), use of AI services nobody approved |
+| TLS, certificates, the name of a web server | Old TLS and weak ciphers, certificates of attack tools and of programs that read traffic, expiry and a start date that lies ahead (own servers only), servers in the internet whose certificate no known authority signed (Zeek only), use of AI services nobody approved |
 | Kerberos, NTLM, SMB, remote desktop, SSH | Weak tickets, moves from computer to computer, wrong passwords, Windows services open to the internet |
 | Orders to controllers, from Modbus, DNP3, S7, CIP, BACnet and OPC UA | See [Industrial networks](#industrial-networks) |
 | DHCP and ARP | The [list of your devices](optional-checks.md#keep-a-list-of-your-devices-and-who-talks-to-them), if it is on |
 | MQTT (Suricata) | A client that asks for all topics (`#`) or for the topics of the broker itself, MEDIUM. Dashboards do this too. Messages and passwords are not read |
 | Files with a checksum | Compared with your [threat lists](optional-checks.md#match-threat-feeds), and kept as events for searches and your own rules |
+
+Kerberos tickets with the old RC4 encryption give a critical alert when one computer asks for those of five services within ten minutes. In some domains that is a normal morning, because service accounts without an encryption setting still get RC4. Set `msDS-SupportedEncryptionTypes` of these accounts to AES (24) and change their passwords: this ends the false alerts, and AES tickets are much harder to crack.
 
 The levels: a Suricata alert of severity 1 is HIGH, 2 is MEDIUM and 3 is LOW. It goes one level down when Suricata blocked the traffic, and it stays at MEDIUM or LOW when the rule calls itself minor or informational. Scans that Zeek notices are kept without an alert, because 1-SEC finds them in the connections by itself.
 
@@ -152,7 +154,9 @@ Good to know:
 
 - Turn on `ja3-fingerprints` and `ja4-fingerprints` in `suricata.yaml` (both in Zeek need an add-on) if you want those fingerprints in the events and compared with your threat lists.
 - 1-SEC does not keep web addresses, because they can contain secrets. It keeps the name of the server.
+- Large uploads are judged only after the engine has run for 24 hours without a restart, because it first learns where your computers usually send much. An upload counts from 5 GB a day to one place.
 - Suricata must log DNS questions, not only answers. This is its default.
+- For certificates that no known authority signed, Zeek must load `protocols/ssl/validate-certs`. The usual `local.zeek` does. 1-SEC tells each server once in 30 days as LOW, and only when the computer went on with it. Servers inside your network are left out, because companies have their own authority. TLS 1.3 hides the certificate, so this works only for older connections. A server that forgets to send a part of its proof looks the same.
 - If 1-SEC reads the sign-ins of a server already, for example from Windows, and Zeek sees the same wrong passwords, both are counted.
 - When Zeek or Suricata runs on a server with a public address, the connections that this server makes count as coming from outside.
 - The API (`GET /api/v1/status`) shows the kinds of records that no check reads, under `records_without_a_check`.
@@ -210,6 +214,7 @@ collectors:
 
 - Records from other senders are not read. UDP has no sign-in, so somebody in the same network could still send records in the name of a router. Use a network for management, or a firewall rule, if that matters to you.
 - From the records come scans, calls on a timer, large uploads, unusual ports and one computer that reaches very many others.
+- When a connection began is read from the records, so a router that sends them late or in groups does not hide calls on a timer. IPFIX routers that count from their own start must also send when that was (`systemInitTimeMilliseconds`, an option record), as `softflowd` does. Otherwise the time of arrival counts.
 - The two directions of a connection are joined. 1-SEC waits up to 90 seconds for the second one. More records about a connection that stays open do not count as new connections.
 - A scan is seen by its TCP flags: the router must send them. With sampling (one packet in many), scans and sizes are not judged, because most packets are missing. The router must announce the sampling, which most do.
 - UDP scans are not seen in NetFlow.

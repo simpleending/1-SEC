@@ -43,6 +43,7 @@ type Shield struct {
 	declared     *declaredInventory // nil unless device_inventory is configured
 
 	seen           *deviceWatch // nil unless device_list is on
+	seenAdvice     *seenAdvice  // nil unless csaf_advisories is set too
 	zones          *zoneMap     // nil unless zones are configured
 	allowedFlows   []flowRule
 	forbiddenFlows []flowRule
@@ -124,6 +125,9 @@ func (s *Shield) Start(ctx context.Context, bus *core.EventBus, pipeline *core.A
 			event := core.NewSecurityEvent(ModuleName, "device_list_problem", core.SeverityMedium, s.seen.problem)
 			event.ObservationOnly = true
 			s.raiseAlert(event, core.SeverityMedium, "Device List Could Not Be Read", s.seen.problem+". Devices and contacts are learned again from now.", "device_list_problem")
+		}
+		if s.seenAdvice = newSeenAdvice(settings); s.seenAdvice != nil {
+			s.seenAdvice.watch.Go(func() { s.watchSeenAdvice(s.ctx) })
 		}
 		go s.keepDeviceList(s.ctx)
 	}

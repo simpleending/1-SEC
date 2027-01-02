@@ -72,7 +72,17 @@ func subscribeEventLog(channel, query string, bookmark, from uintptr) (*eventLog
 	return &eventLog{results, signal}, nil
 }
 
-// reopenEventLog goes on behind a record, or with new records when last is 0.
+// newestRecord is where reading begins: records up to this one are old. In an
+// empty log that is 0, so everything in it will be new.
+func newestRecord(channel string) int64 {
+	info, err := wevtLogs{}.info(channel)
+	if err != nil {
+		return fromNewest
+	}
+	return info.newest
+}
+
+// reopenEventLog goes on behind a record, or with new records after fromNewest.
 // Where that record is gone, Windows goes on at the nearest one.
 func reopenEventLog(channel, query string, last int64) (*eventLog, error) {
 	log, err := wevtLogs{}.open(channel, query, last)
@@ -151,6 +161,8 @@ func WindowsSignInsProblem() error {
 }
 
 func (c *WindowsSignInCollector) Start(ctx context.Context, bus *core.EventBus, logger zerolog.Logger) error {
+	// Asked before the log is opened, so that no record falls between the two.
+	last := newestRecord(c.channel) // later the newest record that was read
 	log, err := openEventLog(c.channel, signInQuery, evtFutureEvents)
 	if err != nil {
 		return err
@@ -163,7 +175,6 @@ func (c *WindowsSignInCollector) Start(ctx context.Context, bus *core.EventBus, 
 		defer close(done)
 		defer witness.stop()
 		defer func() { log.close() }()
-		last := int64(0) // the number of the newest record that was read
 		for ctx.Err() == nil {
 			state, err := windows.WaitForSingleObject(log.signal, 1000)
 			if err == nil && state == uint32(windows.WAIT_TIMEOUT) {

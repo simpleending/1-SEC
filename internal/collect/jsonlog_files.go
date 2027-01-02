@@ -256,6 +256,9 @@ func (c *JSONLogCollector) readWholeFile(ctx context.Context, path string, place
 			limit.R = unpacked
 		}
 		reader := recordReader{in: bufio.NewReaderSize(limit, 64<<10)}
+		if mark, _ := reader.in.Peek(3); string(mark) == "\xef\xbb\xbf" {
+			_, _ = reader.in.Discard(3) // PowerShell writes this mark before the text
+		}
 		for {
 			text, err := reader.next()
 			if err == nil || err == errTooLong {

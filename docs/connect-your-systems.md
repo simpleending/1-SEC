@@ -17,6 +17,28 @@ The local open-source engine runs without a purchase or cloud connection. After 
 
 `GEMINI_API_KEY` is an optional model-provider credential, not a dashboard or local-engine access key. A key alone does not opt in; legacy Gemini requires an explicit `legacy_gemini: true`, one reviewed project credential, and a restart. Keep all keys in protected environment/configuration, never in public browser code, source control or query-string URLs. Use HTTPS for networked APIs and retain the engine's loopback bind unless deliberately configuring protected remote access.
 
+### A key for each person, and a record of what they did
+
+With `operators.enabled: true`, an administrator gives each person a key with a role. The key is shown once and ends after 90 days, or on a day that you choose within a year:
+
+```bash
+curl -X POST http://127.0.0.1:1780/api/v1/operators -H "Authorization: Bearer $ONESEC_API_KEY" \
+  -d '{"id":"anna","role":"analyst"}'
+```
+
+| Role | May |
+|---|---|
+| `viewer` | See alerts and the state |
+| `analyst` | Also handle alerts and incidents, and search events |
+| `responder` | Also approve, block and undo |
+| `sensor_manager` | See, and enroll sensors |
+| `integration` | See, and send events |
+| `administrator` | Everything |
+
+`POST /api/v1/operators/anna/revoke` ends a key at once. When everybody has one, set `operators.require_named: true`, and shared keys stop working. [All calls](security-updates/2026-11-05-v0.4.31.md).
+
+The optional `audit` record says who changed what, and sends it to `1sec audit-collector` on another computer. Each entry holds the hash of the one before, so a missing or changed one is noticed. It counts refused calls, and holds no keys. With `require_remote_ack: true` (the default), a change is refused while the other computer cannot be reached. [How to set it up](security-updates/2026-11-05-v0.4.32.md).
+
 ## Start a local engine with API access
 
 Use `1sec setup` for guided configuration, or supply a strong random local write key before starting the engine. The shell examples below use Bash; set the same environment variable in your service or operating system when deploying.
@@ -104,6 +126,36 @@ curl -H "Authorization: Bearer $ONESEC_API_KEY" --data-binary @/var/log/auth.log
 - **What it reads:** plain lines, syslog, one JSON record per line, or a JSON list. From JSON it takes the text in `log`, `message`, `MESSAGE`, `msg` or `line`, and the computer and program beside it. The lines are judged like those of the syslog receiver.
 - **Cloud records:** add `?format=json` for CloudTrail and the other formats of the [`json` collector](#cloud-and-kubernetes-audit-logs). Without it, a line that looks like such a record stays plain text, because any program can write one.
 - **Limits:** 1 MiB and 5,000 lines in a request, no compression. The answer counts `accepted` and `skipped` lines. After a 503 the answer says how many lines were taken; sending all of them again repeats those.
+- **Vector:** its usual batches are larger than the limit, so set `batch`. The key stands alone in the file `/etc/vector/keys/onesec`:
+
+  ```yaml
+  secret:
+    keys: {type: directory, path: /etc/vector/keys}
+  sinks:
+    onesec:
+      type: http
+      inputs: [auth]          # the name of your source
+      uri: http://127.0.0.1:1780/api/v1/events/lines
+      auth: {strategy: bearer, token: "SECRET[keys.onesec]"}
+      encoding: {codec: json}
+      batch: {max_bytes: 900000, max_events: 5000}
+  ```
+
+- **Fluent Bit:** use its `http` output, with the key in the environment:
+
+  ```yaml
+  pipeline:
+    outputs:
+      - name: http
+        match: "*"
+        host: 127.0.0.1
+        port: 1780
+        uri: /api/v1/events/lines
+        format: json_lines
+        header:
+          - Authorization Bearer ${ONESEC_API_KEY}
+  ```
+
 - **Key:** it needs a write key or an operator with the role `integration`. Alerts from these lines never block anything by themselves. Use TLS when the sender is another computer.
 
 ## Connect existing logs or write a collector
@@ -120,7 +172,7 @@ collectors:
       log_path: /var/log/auth.log
 ```
 
-The engine tails new records from the configured files. Supported types are `nginx`, `haproxy`, `iis` (see [Web sites and APIs](web-and-api.md#read-the-logs-of-your-web-server)), `auth` (`authlog`, also for [databases, mail, VPN and FTP](#sign-ins-of-databases-mail-vpn-and-ftp-servers)), [`journald`](#sign-ins-from-the-systemd-journal), `windows_signins` (only the sign-ins in the Windows Security log; needs administrator rights and no `log_path`), [`windows_events`](#the-event-logs-of-windows) (the other Windows logs too), `pfsense`, `json` (`jsonlog`), `falco`, `tetragon`, `sysmon`, `wazuh`, `osquery`, [`okta`](optional-checks.md#follow-okta-sign-ins-and-sessions), [`keycloak`](identity.md#keycloak), [`entra`](identity.md#microsoft-entra-id), [`mail`](#read-mail-from-a-folder), and the optional `github` collector. The GitHub collector requires a repository in `log_path`, an Actions read token in `GITHUB_TOKEN`, and network access. File sources must exist and be readable when the engine starts.
+The engine tails new records from the configured files. Supported types are `nginx`, `haproxy`, `iis` (see [Web sites and APIs](web-and-api.md#read-the-logs-of-your-web-server)), `auth` (`authlog`, also for [databases, mail, VPN and FTP](#sign-ins-of-databases-mail-vpn-and-ftp-servers)), [`journald`](#sign-ins-from-the-systemd-journal), `windows_signins` (only the sign-ins in the Windows Security log; needs administrator rights and no `log_path`), [`windows_events`](#the-event-logs-of-windows) (the other Windows logs too), [`macos_signins`](#ssh-sign-ins-on-a-mac), `pfsense`, `json` (`jsonlog`), `falco`, `tetragon`, `sysmon`, `wazuh`, `osquery`, [`okta`](optional-checks.md#follow-okta-sign-ins-and-sessions), [`keycloak`](identity.md#keycloak), [`entra`](identity.md#microsoft-entra-id), [`office365`](identity.md#microsoft-365), [`mail`](#read-mail-from-a-folder), and the optional `github` collector. The GitHub collector requires a repository in `log_path`, an Actions read token in `GITHUB_TOKEN`, and network access. File sources must exist and be readable when the engine starts.
 
 For AWS console sign-ins, use CloudTrail records (see [Cloud and Kubernetes audit logs](#cloud-and-kubernetes-audit-logs)). For the supported AWS sign-in services, the collector reads the reported `responseElements.ConsoleLogin` result; a missing or contradictory result stays unclassified. Confirmed results carry `auth_scope: aws_console` and, when supplied, the principal ARN as `username`. These are observations of a remote account, not proof of an application login or permission to take local host action. The collector does not verify AWS log integrity or turn on CloudTrail data events; a console sign-in alone does not show whether a workload credential was used.
 
@@ -134,6 +186,7 @@ The `json` collector recognizes each record by its fields. One file may hold dif
 | AWS GuardDuty and Security Hub findings | Exported findings, `GetFindings` answers, EventBridge events | Documented samples |
 | Azure Activity Log | The form for storage accounts and Event Hubs, and the form of the API and `az` | Documented samples |
 | [Microsoft Entra](identity.md#microsoft-entra-id) sign-in and audit logs | Azure diagnostic settings, or records of Microsoft Graph | Documented fields only. Microsoft shows no full example of the stored record |
+| [Microsoft 365](identity.md#microsoft-365) audit log | Records of the Management Activity API, and the answers of `Search-UnifiedAuditLog` | Documented fields and samples only |
 | Google Cloud audit logs, Workspace sign-ins | `LogEntry` with `protoPayload` | Documented samples |
 | Kubernetes audit log | Lines of the log file, and the webhook's `EventList` | Documented samples. `tests/real/k8s_audit.py` checks it on a real cluster |
 | AKS `kube-audit`, GKE `k8s.io` | The same records inside Azure's or Google's record | Partly documented. Check that events arrive |
@@ -242,10 +295,43 @@ collectors:
 `1sec up` without your own settings does this by itself when there is no `/var/log/auth.log` or `/var/log/secure` and it may read the journal.
 
 - **Rights:** run as root, or add the service user to the group `systemd-journal`. `journalctl` must be in `/usr/bin` or `/bin`.
-- **What is read:** records of the `auth` and `authpriv` facilities, which are what `auth.log` receives. Only SSH, `sudo`, `su`, `login`, `gdm`, `sddm` and `lightdm` are used. Each record gives the same event as its line in `auth.log`.
+- **What is read:** records of the `auth` and `authpriv` facilities, which are what `auth.log` receives. Used are SSH, `sudo`, `su`, `login`, `gdm`, `sddm`, `lightdm`, and the programs that change accounts (`useradd`, `usermod`, `userdel`, `passwd`, `chpasswd`, `gpasswd` and `chsh`). Each record gives the same event as its line in `auth.log`.
 - **Who wrote it:** any user can write a record that claims to be `sshd`. 1-SEC trusts only the fields that the journal sets itself (`_COMM`, `_EXE`, `_UID`, `_CAP_EFFECTIVE`). The program must be in a system folder, and `sshd` and `login` must run as root. The rest are counted as unconfirmed lines and logged.
 - **Limits:** a program that ends before the journal looks at it has no such fields, and its record is not read. A local user with some effort can still write false `sudo` or `su` records, but not an SSH sign-in. Programs in other folders, such as on NixOS, are not trusted. Messages over 4 KB are skipped.
 - **Restarts:** the engine saves its place in `collectors.state_dir`, or in `collectors` inside `bus.data_dir`, and continues there. After a crash, records of about the last second can repeat. A record older than 10 minutes is shown with its time in `logged_at` and never blocks an address. Records that the journal has already removed are lost.
+
+**Databases, mail, VPN and FTP.** To read the sign-ins of these servers from the journal too, name them:
+
+```yaml
+    - type: journald
+      programs: [postfix, dovecot, mysql]   # also postgresql, openvpn, vsftpd, proftpd
+```
+
+They raise the same alerts as from [their log files](#sign-ins-of-databases-mail-vpn-and-ftp-servers), and the same limits apply. This is off until you name a server.
+
+- **Is it in the journal?** Dovecot, Postfix and OpenVPN (started by systemd) are, without any change. So is MariaDB on Debian. Others write into a file of their own until you change that: PostgreSQL needs `log_destination = 'syslog'`, vsftpd `syslog_enable=YES`, ProFTPD no `SystemLog` line, and MariaDB and MySQL no `log_error` line. If a server writes to both places, read only one of them, or each sign-in counts twice.
+- **Who wrote it:** the program must be in its usual system folder and run as root or as the account of that server, such as `postfix`. What another user writes in its name is not used.
+- **Not read:** servers in containers. Use [their logs](#logs-of-docker-containers).
+- **Tested** on Debian and Fedora with the real servers, MariaDB in place of MySQL (`tests/real/out_journal.py servers`).
+
+### SSH sign-ins on a Mac
+
+macOS keeps the sign-ins of its SSH server (Remote Login) in its own log and in no file. This source follows that log:
+
+```yaml
+collectors:
+  enabled: true
+  sources:
+    - type: macos_signins
+```
+
+It is off until you add it, and the engine needs root: start it with `sudo`, or as a [service](service.md). It raises the same alerts as the SSH sign-ins of Linux.
+
+- **Read:** wrong and accepted passwords, codes and keys over SSH, with name and address.
+- **Not read:** `sudo`, because macOS does not write down a wrong password there, sign-ins at the screen, and Screen Sharing.
+- **Who wrote it:** every program can write into this log. 1-SEC uses only records of Apple's SSH server that runs as root, as macOS itself notes it.
+- **Restarts:** the engine saves its place as for the journal and then reads what was written meanwhile, at most one day. macOS removes these records by itself, sometimes sooner.
+- **Tested** with real SSH sign-ins on macOS 15 and macOS 26 (`tests/real/mac_signins.py`).
 
 ### Logs of Docker containers
 
@@ -297,8 +383,9 @@ Refused and accepted sign-ins then raise the same alerts as those of SSH: guessi
 - **English only:** PostgreSQL can translate its messages (`lc_messages`). Other languages are not read.
 - **Who may write there:** a person who may run SQL or write to the log of the computer can write a false line.
 - **Two records of one sign-in:** PAM writes refused sign-ins to `auth.log` too. If you read both files, such a refusal counts twice.
-- **Not read:** the systemd journal for these servers, the CSV and JSON logs of PostgreSQL, and WireGuard, which writes no sign-ins.
-- **Tested** with lines from the documentation and the source code of each server. `tests/real/server_signins.py` checks PostgreSQL, MySQL, MariaDB, Dovecot and Postfix with the real programs.
+- **In the systemd journal:** name the server at the [`journald` source](#sign-ins-from-the-systemd-journal).
+- **Not read:** the CSV and JSON logs of PostgreSQL, and WireGuard, which writes no sign-ins.
+- **Tested** with lines from the documentation and the source code of each server. `tests/real/server_signins.py` checks PostgreSQL, MySQL, MariaDB, Dovecot, Postfix and OpenVPN with the real programs.
 
 ### The event logs of Windows
 
@@ -329,6 +416,7 @@ Use one `windows_events` source, and remove a `windows_signins` source, because 
 | `remote_desktop` | Remote Desktop sessions (21, 25) | On by default |
 | `sysmon` | The Sysmon log, and from the System log only that Windows shuts down (13, 109, 1074, 6006) | Sysmon installed |
 | `shares` | Files written over the network (5145). Not read unless you name it, because a file server writes very many | "Audit Detailed File Share" |
+| `sqlserver` | Refused sign-ins at Microsoft SQL Server (18456, 18470, 18486), and accepted ones (18453, 18454). Not read unless you name it | Refused ones are on by default. For accepted ones, choose "Both failed and successful logins" in the server properties |
 
 - **Rights:** the Security log needs administrator rights. Without them the other logs are still read, and `1sec status` says `no rights`.
 - **Status:** `1sec status` shows each log: read, turned off, not installed or not readable. It also names groups for which Windows writes nothing because auditing is off. 1-SEC never changes a log. It changes the auditing policy only for program starts, and only if you ask for it with [`1sec service install --full`](service.md#windows-every-program-start).
@@ -338,6 +426,7 @@ Use one `windows_events` source, and remove a `windows_signins` source, because 
 - **Responses:** these events raise alerts, but never start a response on this computer by themselves.
 - **Secrets:** the text of a script stays in the reader. Only the name of the rule and a short part without known forms of passwords go on. Command lines, registry values and commands that Defender found are stored in the same way.
 - **Addresses of account changes:** the address comes from the sign-in of the person. For a session that began before the engine the log gives no address, so the alert has none, and a new password set by an administrator is then Medium.
+- **SQL Server:** guessed passwords raise the same alerts as for other servers. To keep the usual groups, name them all beside `sqlserver`. Every program on the computer may write a false record into the Application log, and the name in a record is what somebody typed.
 - **Domain controllers:** 1-SEC knows only the controller whose own log it reads. Any other computer account that copies the password hashes is reported once as Medium, also when it is a real second controller. A name in a record or in DNS is not accepted as proof, because an attacker can write one.
 - **Sysmon stopped:** the record does not say why. When Windows was told to shut down within five minutes of it, the alert is Low, else Medium. It was not tested whether Sysmon writes this record at every shutdown, and somebody with administrator rights can write a false shutdown record.
 
@@ -392,12 +481,38 @@ collectors:
 The address holds the user, the server and the mailbox. Write `%40` for the `@` in the user name. Put the password into the environment variable `IMAP_PASSWORD`. The settings of `deepfake_shield` are the same as [for a folder](#read-mail-from-a-folder).
 
 - **Which mailbox:** one for each source, without its subfolders. All sources share the one password. The best choice is an archive mailbox that gets a copy of all incoming mail. Tell the staff if you do this, because the law may ask for it.
-- **Only reading:** the mailbox is opened for reading. Messages stay unread and where they are. 1-SEC cannot delete a message or move it to quarantine.
+- **Only reading:** the mailbox is opened for reading. Messages stay unread and where they are, unless you allow 1-SEC to [move forged mail](#move-forged-mail-out-of-the-inbox).
 - **Google Workspace and Gmail:** use `imap.gmail.com` and an app password.
 - **Exchange Online:** use `outlook.office365.com` and no `IMAP_PASSWORD`. Register an app in Entra ID with the application permission `IMAP.AccessAsApp`, give its service principal access to this one mailbox, and set `ENTRA_TENANT`, `ENTRA_CLIENT_ID` and `ENTRA_CLIENT_SECRET`. We could not test this with a real tenant yet.
 - **Encryption:** `imaps://` checks the certificate of the server. Plain `imap://` works only for a server on the same computer.
 - **Start:** mail that is already in the mailbox is not read. Messages that come while the engine is off are read later. If the server gives all its messages new numbers, for example after a restore, the messages since the last look are missed and the log says so.
 - **Wrong password:** 1-SEC waits longer after each refusal, up to one hour, so that it does not lock the account.
+
+#### Move forged mail out of the inbox
+
+1-SEC can put a surely forged message into the folder `1-SEC suspicious` of the same mailbox. This is off by default. It needs both parts below:
+
+```yaml
+collectors:
+  sources:
+    - {type: imap, move: true, log_path: "imaps://anna%40company.example@mail.company.example/INBOX"}
+enforcement:
+  enabled: true
+  dry_run: true          # set it to false when the history shows only what you would move too
+  policies:
+    deepfake_shield:
+      enabled: true
+      min_severity: HIGH
+      actions:
+        - {action: move_mail, min_severity: HIGH}
+```
+
+- **Which mail:** only three kinds, each with a HIGH or CRITICAL alert. A message in your own name that failed the check of your mail server although the DMARC rule of your domain asks to refuse such mail (`p=quarantine` or `p=reject`), a sender whose domain looks almost like one of yours (`own_domains`), and a program that is disguised as a document or comes from a stranger. Words alone, a new sender or a short link never move a message. Without such a DMARC rule, or when the message came through a mailing list or a forwarder that your server confirmed, you only get the alert, because honest mail can fail there too.
+- **Nothing is lost:** the message stays in the mailbox, complete and unread. A server without the command `MOVE` gets a copy first, and the original goes only after the copy was checked. If a server offers neither a move nor the removal of one single message, nothing is moved and the history says why.
+- **Undo:** `1sec enforce undo mail-1a2b3c4d5e`. The name stands in `1sec enforce history`. A message that came back is not moved again. If the connection breaks in the middle, the history says that it is not known whether the message moved. The same command then looks in both folders first, so that you do not get it twice.
+- **Limit:** 20 messages an hour for each mailbox. After that, they stay and you only get the alerts.
+- **Delay:** 1-SEC looks once a minute, so a person can open a message before it moves. It is no replacement for the filter of your mail server.
+- **What we tried:** Dovecot, with and without `MOVE`, and with a connection that broke after the move. Gmail, Exchange Online and other providers were not tried with a real account. With Gmail, a folder is a label, so the message can still stand under "All mail".
 
 ### Firewall and network logs
 
@@ -579,7 +694,7 @@ alerts:
 
 - **Message:** Slack (`hooks.slack.com/services/`), Discord (`discord.com/api/webhooks/`) and Teams (addresses from the Workflows app, and `*.webhook.office.com`) get a readable message. Every other receiver gets the alert as JSON. In a chat, the first alert of a module and each more serious one arrive at once. The others follow as one summary every 30 seconds, because these services accept about one message per second. `enforcement.alert_batching` replaces this grouping; with `enabled: false`, each alert is one message.
 - **Tickets in Jira Cloud:** make an automation rule with the trigger "Incoming webhook" and the action "Create issue". Add `<webhook URL>/<secret>` to `webhook_urls`. In the rule, `{{webhookData.title}}`, `{{webhookData.severity}}`, `{{webhookData.description}}` and `{{webhookData.id}}` are the fields of the alert. Add a condition on the severity, or every alert becomes a ticket. This follows the documentation of Atlassian and is not tested with a real Jira.
-- **PagerDuty and ServiceNow:** use [`alerts.outputs`](#incidents-in-pagerduty-and-tickets-in-servicenow).
+- **PagerDuty, ServiceNow and Jira:** use [`alerts.outputs`](#incidents-in-pagerduty-and-tickets-in-servicenow-or-jira).
 - **Address:** a receiver needs a public address. The engine refuses private, loopback and redirected destinations and puts the alert with the reason in the failed deliveries. For a log server inside your network, use [`alerts.outputs`](#send-alerts-to-a-log-system-siem) or read alerts from the API.
 - **Deliveries:** a stored delivery is retried until the receiver answers with a 2xx status. A restart can repeat it but does not lose it. If the receiver refuses it with a 4xx status other than 429, it moves to the `dead` folder. Nothing is deleted from that folder, so remove old files yourself. An alert waits a moment to be stored; a crash or power loss in that moment loses it. Drop repeats by the `X-1SEC-Delivery-ID` header. The folder holds alert content and webhook addresses; the engine limits it to its own user. A delivery that gets no answer for 7 days, or whose address you remove from the settings, also moves to `dead`. At most 10,000 pending and 10,000 refused deliveries are stored.
 - **Summaries:** to get one message per module and source address in place of one per alert, set `enforcement.alert_batching.enabled: true`. A summary has the number of alerts, the highest severity and up to five alert IDs. Alerts wait up to `window_duration` (30 seconds by default) in memory, also critical ones. A normal stop sends what is waiting; a crash loses those messages but not the stored alerts.
@@ -755,7 +870,7 @@ alerts:
 - **Restarts:** with `delivery_dir`, messages wait on disk. Alerts that are still being collected are saved when the engine stops normally, but are lost if it is killed.
 - **Status:** `sent` counts messages. `collecting`, `held_by_hourly_limit` and `not_listed` show what the grouping and the limit did.
 
-### Incidents in PagerDuty and tickets in ServiceNow
+### Incidents in PagerDuty and tickets in ServiceNow or Jira
 
 ```yaml
 alerts:
@@ -772,13 +887,21 @@ alerts:
       url: https://example.service-now.com   # /api/now/table/incident is added
       token_env: SERVICENOW_LOGIN        # user:password
       auth: basic                        # basic (default) or bearer, with an OAuth token
+    - name: tickets
+      type: jira
+      url: https://company.atlassian.net # or the address of your own Jira Data Center
+      project: SEC                       # the key of the project
+      issue_type: Task                   # default
+      token_env: JIRA_LOGIN              # for Jira Cloud: mail address:API token
+      # auth: bearer                     # for a personal access token of Jira Data Center
 ```
 
 - **PagerDuty:** an alert opens an incident. When somebody acknowledges, resolves or reopens the alert in 1-SEC, or marks it as false, PagerDuty follows. A change in PagerDuty does not come back to 1-SEC.
 - **ServiceNow:** an alert makes one record with title, text, impact and urgency. Its `correlation_id` is `1sec-` and the alert ID. 1-SEC looks for that ID first, so a repeated delivery makes no second record. Use an account with the right to read and create records of this table only. Without the right to read, a lost answer can make a second record. 1-SEC does not close records. For another table, give its full address, such as `https://example.service-now.com/api/now/table/sn_si_incident`.
+- **Jira:** an alert makes one issue with title, text and three labels: `1-SEC`, the severity such as `1sec-high`, and `1sec-` with the alert ID. 1-SEC looks for the last label first, so a repeated delivery makes no second issue. Jira can take some seconds until its search knows a new issue, so a second one is possible after a lost answer. The account needs the rights to browse the project and to create issues, and the field "Labels" must be on the form for new issues. When Jira refuses an issue, `last_error` holds its reason. 1-SEC sets no priority and closes nothing. The text stands in a block that Jira shows as it is, so that nothing in it becomes a link or calls a person.
 - **Limit:** each severity has its own `max_per_hour`, so a flood of High alerts does not hold back a Critical one. When the limit is reached, one message says so. Further alerts are only in 1-SEC, and `held_by_hourly_limit` counts them.
 - **What leaves your network:** title, severity, module, type, time, computer, address, account, alert ID, a short description and next steps. Commands are cut and values that look like secrets are hidden, as for email. Raw records are not sent.
-- Both follow the documentation of the makers and were tested against stand-ins, not with a real account.
+- All three follow the documentation of the makers and were tested against stand-ins, not with a real account.
 
 ## Check readiness separately from liveness
 

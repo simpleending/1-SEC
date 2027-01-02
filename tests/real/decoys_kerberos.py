@@ -4,6 +4,11 @@
 Zeek or Suricata, so both watch the cable to the controller while the Kerberos
 programs of MIT ask for tickets. One engine reads Zeek, another one Suricata.
 
+At the end one person asks for tickets of many ordinary services: first with the
+usual encryption, which is what a busy morning looks like, then with the old RC4,
+which is what somebody does who wants to guess the passwords of services. Samba
+gives no ticket without a password, so AS-REP roasting cannot be tried here.
+
 Needs root on a CI runner, docker, krb5-user, suricata, ONESEC_BIN, SAMBA_IMAGE, ZEEK_IMAGE.
 """
 import glob
@@ -13,7 +18,7 @@ import sys
 import time
 
 from lib import Engine, check, run_row, sh, wait
-from samba_dc import ADDRESS, CABLE, GATEWAY, REALM, Domain
+from samba_dc import ADDRESS, BASE, CABLE, GATEWAY, REALM, Domain
 
 if os.environ.get("GITHUB_ACTIONS") != "true":
     sys.exit("This test runs a domain controller. It runs only on a CI runner.")
@@ -38,8 +43,8 @@ class Client:
         done = subprocess.run(["kinit", name], input=secret + "\n", capture_output=True, text=True, env=self.env, timeout=60)
         return done.returncode == 0, (done.stdout + done.stderr).strip()
 
-    def ticket(self, service):
-        done = subprocess.run(["kvno", service], capture_output=True, text=True, env=self.env, timeout=60)
+    def ticket(self, service, *more):
+        done = subprocess.run(["kvno", *more, service], capture_output=True, text=True, env=self.env, timeout=60)
         if done.returncode:
             raise RuntimeError("no ticket for " + service + ": " + done.stderr)
 
@@ -92,12 +97,18 @@ def main():
     for service, account in ((SERVICE, "svc-payroll-old"), (ORDINARY, "wiki")):
         dc.run("samba-tool", "spn", "add", service, account)
     dc.flags("svc-archive-old", OPEN_ACCOUNT)
+    for kind, only in (("app", 24), ("old", 4)):  # 24 is AES alone, 4 is RC4 alone. Without a number, Samba gives RC4.
+        for i in range(6):
+            name = f"{kind}{i}"
+            dc.user(name)
+            dc.run("samba-tool", "spn", "add", f"HTTP/{name}.corp.example", name)
+            dc.modify(f"dn: CN={name},CN=Users,{BASE}\nchangetype: modify\nreplace: msDS-SupportedEncryptionTypes\nmsDS-SupportedEncryptionTypes: {only}\n")
     client = Client(dc.folder)
     logs = watchers(dc.folder)
     engines = {}
     try:
         for kind, path in logs.items():
-            engines[kind] = Engine({"auth_fortress": {"decoy_accounts": NAMES}}, name=kind,
+            engines[kind] = Engine({"auth_fortress": {"decoy_accounts": NAMES}, "network_guardian": {}}, name=kind,
                                    extra={"collectors": {"enabled": True, "sources": [{"type": kind, "log_path": path}]}})
             engines[kind].start()
         time.sleep(3)
@@ -136,6 +147,28 @@ def main():
             check(f"{ROW} {sensor} account without pre-authentication", len(hit) == 1 and hit[0]["type"] == TRIED and hit[0]["severity"] == "HIGH", f"{[(a['severity'], a['type'], a['description'][:230]) for a in hit]}")
             extra = [a["description"][:120] for a in decoys(engine) if "anna" in a["description"] and SERVICE not in a["description"] or "svc-backup-old" in a["description"]]
             check(f"{ROW} {sensor} nobody else", not extra, str(extra))
+
+        def roasting(engine):
+            return engine.alerts("network_guardian", "kerberoasting")
+        client.forget()
+        client.sign_in("anna", keys["anna"])
+        for i in range(6):
+            client.ticket(f"HTTP/app{i}.corp.example")
+        shown = subprocess.run(["klist", "-e"], capture_output=True, text=True, env=client.env).stdout
+        if sum("aes" in part and "arcfour" not in part for part in shown.split("HTTP/app")[1:]) < 6:
+            raise RuntimeError("these are no AES tickets: " + shown[-1500:])
+        time.sleep(15)
+        for sensor, engine in engines.items():
+            check(f"{ROW} {sensor} six ordinary tickets", shown.count("HTTP/app") == 6 and not roasting(engine), f"{shown.count('HTTP/app')} tickets, {len(roasting(engine))} alerts")
+        for i in range(6):
+            client.ticket(f"HTTP/old{i}.corp.example", "-e", "rc4-hmac")
+        shown = subprocess.run(["klist", "-e"], capture_output=True, text=True, env=client.env).stdout
+        weak = sum("arcfour" in part for part in shown.split("HTTP/old")[1:])
+        if weak < 6:
+            raise RuntimeError("these are no RC4 tickets: " + shown[-1500:])
+        for sensor, engine in engines.items():
+            found = wait(lambda: roasting(engine), 60, 2)
+            check(f"{ROW} {sensor} six RC4 tickets", len(found) == 1 and found[0]["severity"] == "CRITICAL" and GATEWAY in found[0]["description"], f"{[(a['severity'], a['description'][:200]) for a in found]}")
     finally:
         for sensor, path in logs.items():
             for file in glob.glob(os.path.join(path, "kerberos.log")) if os.path.isdir(path) else [path]:

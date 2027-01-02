@@ -231,6 +231,8 @@ type CollectorConfig struct {
 	TrustedProxies []string `yaml:"trusted_proxies,omitempty"`
 	// Groups chooses what windows_events reads. Empty means the usual groups.
 	Groups []string `yaml:"groups,omitempty"`
+	// Programs are servers whose sign-ins journald also reads.
+	Programs []string `yaml:"programs,omitempty"`
 	// Containers reads the logs of the Docker containers with these names. log_path
 	// is then the folder with all containers.
 	Containers []string `yaml:"containers,omitempty"`
@@ -244,17 +246,35 @@ type CollectorConfig struct {
 	// UnusedRights makes aws_posture also ask which broad rights nobody uses. It
 	// needs two more read rights and more calls.
 	UnusedRights bool `yaml:"unused_rights,omitempty"`
+	// Move lets the action move_mail put surely forged mail of an imap mailbox aside.
+	Move bool `yaml:"move,omitempty"`
 	// ExpectEvery is the longest quiet time that is normal for this source.
 	ExpectEvery string `yaml:"expect_every,omitempty"`
 }
 
+// JournalPrograms are the servers that programs can name.
+var JournalPrograms = []string{"postfix", "dovecot", "postgresql", "mysql", "openvpn", "vsftpd", "proftpd"}
+
+// checkNames refuses names that are not in known, and names that are there twice.
+func checkNames(what string, names, known []string) error {
+	for n, name := range names {
+		if !slices.Contains(known, name) {
+			return fmt.Errorf("%s: %q is unknown; it can be %s", what, name, strings.Join(known, ", "))
+		}
+		if slices.Contains(names[:n], name) {
+			return fmt.Errorf("%s: %q is there twice", what, name)
+		}
+	}
+	return nil
+}
+
 // WindowsEventGroups are the kinds of records that windows_events can read.
-// The last ones are left out unless they are named, because a busy file server
-// writes very many of them.
+// The last ones are left out unless they are named: a busy file server writes
+// very many records, and few computers have SQL Server.
 var (
 	WindowsEventGroups = []string{"signins", "powershell", "processes", "services", "tasks", "logs", "accounts", "kerberos",
 		"directory", "defender", "remote_desktop", "sysmon"}
-	WindowsEventExtraGroups = []string{"shares"}
+	WindowsEventExtraGroups = []string{"shares", "sqlserver"}
 )
 
 // WindowsGroups returns the groups that a windows_events source reads.
@@ -336,11 +356,11 @@ func (c CollectorsConfig) Validate() error {
 		if err := CheckExpectEvery(setting, source.ExpectEvery); err != nil {
 			return err
 		}
-		if source.ExpectEvery != "" && slices.Contains([]string{"github", "okta", "aws_posture", "aws_s3", "cluster_posture", "imap"}, source.Type) {
+		if source.ExpectEvery != "" && slices.Contains([]string{"github", "okta", "office365", "aws_posture", "aws_s3", "cluster_posture", "imap"}, source.Type) {
 			return fmt.Errorf("%s does not work for %s; the engine already reports when its calls fail", setting, source.Type)
 		}
-		if source.CheckpointDir != "" && (source.Type != "nginx" && source.Type != "journald" && !source.firewallJournal() || runtime.GOOS != "linux") && source.Type != "windows_events" {
-			return fmt.Errorf("collectors.sources[%d].checkpoint_dir requires the Linux nginx or journald collector, or firewall without a log_path", i)
+		if source.CheckpointDir != "" && (source.Type != "nginx" && source.Type != "journald" && !source.firewallJournal() || runtime.GOOS != "linux") && source.Type != "windows_events" && source.Type != "macos_signins" && !source.Move {
+			return fmt.Errorf("collectors.sources[%d].checkpoint_dir requires the Linux nginx or journald collector, firewall without a log_path, windows_events, macos_signins or imap with move: true", i)
 		}
 		if source.WholeFiles && source.Type != "json" && source.Type != "jsonlog" {
 			return fmt.Errorf("collectors.sources[%d].whole_files works only with the json collector", i)
@@ -348,9 +368,18 @@ func (c CollectorsConfig) Validate() error {
 		if source.UnusedRights && source.Type != "aws_posture" {
 			return fmt.Errorf("collectors.sources[%d].unused_rights works only with aws_posture", i)
 		}
+		if source.Move && source.Type != "imap" {
+			return fmt.Errorf("collectors.sources[%d].move works only with imap", i)
+		}
+		if len(source.Programs) > 0 && source.Type != "journald" {
+			return fmt.Errorf("collectors.sources[%d].programs works only with journald", i)
+		}
+		if err := checkNames(fmt.Sprintf("collectors.sources[%d].programs", i), source.Programs, JournalPrograms); err != nil {
+			return err
+		}
 		switch source.Type {
 		case "nginx", "iis", "haproxy", "auth", "authlog", "pfsense", "json", "jsonlog", "github",
-			"falco", "tetragon", "sysmon", "wazuh", "osquery", "okta", "keycloak", "entra", "aws_posture", "aws_s3", "cluster_posture", "windows_signins", "windows_events", "journald", "mail", "imap",
+			"falco", "tetragon", "sysmon", "wazuh", "osquery", "okta", "keycloak", "entra", "office365", "aws_posture", "aws_s3", "cluster_posture", "windows_signins", "macos_signins", "windows_events", "journald", "mail", "imap",
 			"firewall", "suricata", "zeek", "netflow", "vpc_flow":
 		default:
 			return fmt.Errorf("collectors.sources[%d].type %q is unknown", i, source.Type)
@@ -392,6 +421,15 @@ func (c CollectorsConfig) Validate() error {
 				return fmt.Errorf("collectors.sources[%d].type windows_signins works only on Windows", i)
 			}
 			continue // the Security log unless log_path names another one
+		}
+		if source.Type == "macos_signins" {
+			if runtime.GOOS != "darwin" {
+				return fmt.Errorf("collectors.sources[%d].type macos_signins works only on macOS", i)
+			}
+			if source.LogPath != "" {
+				return fmt.Errorf("collectors.sources[%d].log_path is not used by macos_signins; remove it", i)
+			}
+			continue
 		}
 		if source.Type == "journald" {
 			if runtime.GOOS != "linux" {
@@ -438,11 +476,11 @@ func (c CollectorConfig) firewallJournal() bool {
 	return c.Type == "firewall" && strings.TrimSpace(c.LogPath) == ""
 }
 
-// DefaultJournalState gives journald, firewall and windows_events a folder for their place
+// DefaultJournalState gives journald, macos_signins, firewall, windows_events and imap with move a folder for their place
 // in the logs, so that a restart continues where it stopped.
 func (c *Config) DefaultJournalState() {
 	for i, source := range c.Collectors.Sources {
-		if (source.Type == "journald" || source.firewallJournal() || source.Type == "windows_events") && source.CheckpointDir == "" && c.Collectors.StateDir == "" {
+		if (source.Type == "journald" || source.firewallJournal() || source.Type == "macos_signins" || source.Type == "windows_events" || source.Move) && source.CheckpointDir == "" && c.Collectors.StateDir == "" {
 			c.Collectors.Sources[i].CheckpointDir = filepath.Join(c.Bus.DataDir, "collectors")
 		}
 	}
@@ -1008,6 +1046,7 @@ func (c *Config) Validate() (warnings []string, errs []string) {
 	// Enforcement policy validation
 	if c.Enforcement != nil && c.Enforcement.Enabled {
 		errs = append(errs, c.Enforcement.identityIssues()...)
+		errs = append(errs, c.mailMoveIssues()...)
 		for _, action := range c.Enforcement.ApprovalGate.RequireApproval {
 			if !knownAction(action) {
 				errs = append(errs, fmt.Sprintf("enforcement.approval_gate.require_approval names unknown action %q", action))

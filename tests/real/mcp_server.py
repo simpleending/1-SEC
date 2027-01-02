@@ -113,10 +113,21 @@ def with_engine():
         after = incidents(engine)
         check(ROW, len(after) == 1 and all(after[0][k] == before[k] for k in ("id", "opened_at", "state", "title", "alert_count")), f"the incident survives a restart: {after}")
         refused, _ = engine.api("POST", f"/api/v1/incidents/{number}/close", {"note": "x"}, key=READER)
+        def case():
+            return next(i for i in incidents(engine) if i["id"] == number)
+        nobody, _ = engine.api("POST", f"/api/v1/incidents/{number}/assign", {"owner": "anna"}, key=READER)
+        code, text = cli(engine, "incidents", "assign", number, "--to", "anna", "--note", "looks at web1")
+        check(ROW, nobody == 403 and code == 0 and case().get("owner") == "anna" and case()["state"] == "open", f"the case belongs to anna: {nobody}, {text.strip()}, {case().get('owner')}")
+        code, _ = cli(engine, "incidents", "close", number, "--note", "first look")
+        closed = case()["state"]
+        again, _ = cli(engine, "incidents", "reopen", number, "--note", "it goes on")
+        check(ROW, (code, again) == (0, 0) and closed == "closed" and case()["state"] == "reopened" and case().get("owner") == "anna", f"closed and opened again: {closed}, {case()['state']}, still of {case().get('owner')}")
         code, text = cli(engine, "incidents", "close", number, "--note", "test of the workflow")
         check(ROW, refused == 403 and code == 0, f"only a full key closes it: {refused}, {text.strip()}")
         _, got = ask(engine, [["get_incident", {"id": number}]])
-        last = got[0]["data"]["incident"]["changes"][-1]
+        changes = got[0]["data"]["incident"]["changes"]
+        check(ROW, [c["state"] for c in changes][-4:] == ["assigned", "closed", "reopened", "closed"], f"the record of the case: {[(c['state'], c.get('note')) for c in changes]}")
+        last = changes[-1]
         check(ROW, last["state"] == "closed" and last["note"] == "test of the workflow", f"the assistant sees who closed it: {last}")
 
 

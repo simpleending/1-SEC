@@ -122,6 +122,7 @@ T1090|enterprise|Proxy
 T1091|enterprise|Replication Through Removable Media
 T1095|enterprise|Non-Application Layer Protocol
 T1098.001|enterprise|Account Manipulation: Additional Cloud Credentials
+T1098.002|enterprise|Account Manipulation: Additional Email Delegate Permissions
 T1098.003|enterprise|Account Manipulation: Additional Cloud Roles
 T1098.004|enterprise|Account Manipulation: SSH Authorized Keys
 T1098.005|enterprise|Account Manipulation: Device Registration
@@ -267,6 +268,7 @@ T1574.001|enterprise|Hijack Execution Flow: DLL
 T1574.006|enterprise|Hijack Execution Flow: Dynamic Linker Hijacking
 T1578|enterprise|Modify Cloud Compute Infrastructure
 T1583.001|enterprise|Acquire Infrastructure: Domains
+T1584.002|enterprise|Compromise Infrastructure: DNS Server
 T1585|enterprise|Establish Accounts
 T1588.004|enterprise|Obtain Capabilities: Digital Certificates
 T1595.001|enterprise|Active Scanning: Scanning IP Blocks

@@ -73,7 +73,7 @@ var signInServers = []signInServer{
 		own: regexp.MustCompile(`^[A-Z][a-z]{2} [ \d]\d \d\d:\d\d:\d\d (?P<keep>[a-z0-9-]+(?:\([^()]*\))?(?:<[^<>]*>)*: )(?:Info|Warning|Error|Fatal|Panic|Debug): `),
 		patterns: []signInPattern{
 			{line: regexp.MustCompile(`^[a-z0-9-]+-login: [^<]*\(auth failed, [^<]*: user=<(?P<user>.*)>, (?:method=[^,<>]*, )?rip=(?P<peer>[^,\s]+)`), alone: ", rip="},
-			{line: regexp.MustCompile(`^[a-z0-9-]+-login: Login: user=<(?P<user>.*)>, (?:method=[^,<>]*, )?rip=(?P<peer>[^,\s]+)`), alone: ", rip=", accepted: true},
+			{line: regexp.MustCompile(`^[a-z0-9-]+-login: (?:Login|Logged in): user=<(?P<user>.*)>, (?:method=[^,<>]*, )?rip=(?P<peer>[^,\s]+)`), alone: ", rip=", accepted: true},
 		}},
 	{service: "postfix", program: regexp.MustCompile(`^postfix[\w-]*/(?:[\w.-]+/)*smtpd$`),
 		patterns: []signInPattern{

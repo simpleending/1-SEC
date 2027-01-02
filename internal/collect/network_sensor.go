@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,6 +39,8 @@ type sensorRecord func(s *sensorState, r record) ([]*core.SecurityEvent, bool)
 type sensorState struct {
 	kind string // suricata or zeek
 	told *lru.Cache[string, time.Time]
+	// holder is the hardware address that was reported last for an IP address.
+	holder *lru.Cache[string, string]
 	// repeats counts orders that were left out because the same one came a moment ago.
 	repeats atomic.Int64
 
@@ -56,6 +59,7 @@ type sensorPair struct {
 func newSensorState(kind string) *sensorState {
 	s := &sensorState{kind: kind}
 	s.told, _ = lru.New[string, time.Time](16384)
+	s.holder, _ = lru.New[string, string](16384)
 	s.certs, _ = lru.New[string, record](4096)
 	s.waiting, _ = lru.New[string, sensorPair](4096)
 	return s
@@ -234,6 +238,24 @@ func sensorName(name string) string {
 	return name
 }
 
+var nameByte = regexp.MustCompile(`\\x([0-9a-f]{2})`)
+
+// lookupName is the name of a lookup. A tunnel packs raw bytes into the name, and
+// both programs write such a byte as \xbc. They stay as letters and digits, so
+// that the name is still seen as long and random. The end says whose name it is.
+func lookupName(name string) string {
+	if plain := nameByte.ReplaceAllString(strings.ToLower(name), "$1"); len(plain) < len(name) {
+		name = strings.Map(func(r rune) rune {
+			if r <= ' ' || r >= 0x7f || strings.ContainsRune(`"'<>\/`, r) {
+				return -1
+			}
+			return r
+		}, plain)
+		name = name[max(0, len(name)-253):]
+	}
+	return sensorName(name)
+}
+
 // certificate reports one server certificate once a day. The age and the kind of
 // its key are only the business of whoever runs the server, so they are given
 // for servers inside.
@@ -254,6 +276,9 @@ func (s *sensorState) certificate(p sensorPair, fingerprint, subject, issuer str
 		if !from.IsZero() && from.Before(until) { // one of six days always ends soon
 			event.Details["lifetime_days"] = int(until.Sub(from).Hours() / 24)
 		}
+	}
+	if early := time.Until(from); own && from.Before(until) && early > time.Hour { // clocks differ a little
+		event.Details["days_until_valid"] = math.Ceil(early.Hours() / 24)
 	}
 	return []*core.SecurityEvent{event}
 }

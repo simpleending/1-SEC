@@ -19,6 +19,7 @@ import (
 type mailSettings struct {
 	servers []string            // whose Authentication-Results lines count
 	own     []string            // the reader's own domains
+	watch   []string            // domains to look at once a day; asks DNS
 	people  map[string][]string // a name as nameKey writes it -> that person's addresses
 	shown   map[string]string   // the same name as the settings write it
 	memory  string              // file that remembers senders, as hashes
@@ -35,11 +36,11 @@ func readMailSettings(settings map[string]any) (mailSettings, error) {
 	}
 	block, ok := raw.(map[string]any)
 	if !ok || len(block) == 0 {
-		return m, errors.New("mail must be a settings block with servers, own_domains, people, sender_memory or domain_age")
+		return m, errors.New("mail must be a settings block with servers, own_domains, watch_domains, people, sender_memory or domain_age")
 	}
 	for _, name := range slices.Sorted(maps.Keys(block)) {
-		if !slices.Contains([]string{"servers", "own_domains", "people", "sender_memory", "domain_age"}, name) {
-			return m, fmt.Errorf("mail.%s is unknown; the block takes servers, own_domains, people, sender_memory and domain_age", core.PlainText(name, 60))
+		if !slices.Contains([]string{"servers", "own_domains", "watch_domains", "people", "sender_memory", "domain_age"}, name) {
+			return m, fmt.Errorf("mail.%s is unknown; the block takes servers, own_domains, watch_domains, people, sender_memory and domain_age", core.PlainText(name, 60))
 		}
 	}
 	domains := func(key string) ([]string, error) {
@@ -61,6 +62,12 @@ func readMailSettings(settings map[string]any) (mailSettings, error) {
 	}
 	if m.own, err = domains("own_domains"); err != nil {
 		return m, err
+	}
+	if m.watch, err = domains("watch_domains"); err != nil {
+		return m, err
+	}
+	if len(m.watch) > maxWatchedDomains {
+		return m, fmt.Errorf("mail.watch_domains takes at most %d domains", maxWatchedDomains)
 	}
 	people, err := core.TextListSetting(block, "people")
 	if err != nil {

@@ -81,9 +81,12 @@ func template(id uint16, fields ...uint16) []byte {
 
 var template9 = template(300, 8, 4, 12, 4, 7, 2, 11, 2, 4, 1, 6, 1, 1, 4, 22, 4, 21, 4)
 
-func record9(now time.Time, h half) []byte {
+func record9(now time.Time, h half) []byte { return recordUp(now.Add(-time.Hour), h) }
+
+// recordUp counts from the start of the router, in 32 bits as a router does.
+func recordUp(booted time.Time, h half) []byte {
 	from, to := ends(h)
-	at := uint32(h.start.Sub(now.Add(-time.Hour)).Milliseconds())
+	at := uint32(h.start.Sub(booted).Milliseconds() & 0xffffffff)
 	return put(nil, from.Addr().String(), to.Addr().String(), from.Port(), to.Port(), uint8(h.protocol), uint8(h.flags), uint32(h.bytes), at, at+500)
 }
 
@@ -125,12 +128,18 @@ func TestBothDirectionsAreOneConnection(t *testing.T) {
 	biflow := put(template(400, 8, 4, 12, 4, 7, 2, 11, 2, 4, 1, 6, 1, 1, 8, 152, 8, 153, 8, 82, 65535), uint16(0x8001), uint16(8), uint32(reverseEnterprise), uint16(0x8006), uint16(1), uint32(reverseEnterprise))
 	binary.BigEndian.PutUint16(biflow[2:], 12)
 	biRecord := put(nil, from.Addr().String(), to.Addr().String(), from.Port(), to.Port(), uint8(6), uint8(0x1b), uint64(900), uint64(began.UnixMilli()), uint64(now.UnixMilli()), uint8(4), []byte("eth0"), uint64(70000), uint8(0x1b))
+	// IPFIX can count from the start of the router and say once when that was.
+	start := set(3, put(nil, uint16(256), uint16(2), uint16(1), uint16(143), uint16(4), uint16(160), uint16(8)))
+	started := func(at time.Time) []byte { return set(256, put(nil, uint32(1), uint64(at.UnixMilli()))) }
+	longAgo := now.Add(-200 * 24 * time.Hour)
 	for name, packets := range map[string][][]byte{
-		"version 5":              {packet5(now, 0, out, back)},
-		"answer first":           {packet5(now, 0, back), packet5(now, 0, out)},
-		"version 9":              {packet9(now, 1, set(0, template9)), packet9(now, 1, set(300, append(record9(now, out), record9(now, back)...)))},
-		"template in the packet": {packet9(now, 1, set(0, template9), set(300, append(append(record9(now, back), record9(now, out)...), 0, 0)))},
-		"IPFIX, both in one":     {packetIPFIX(now, set(2, append(v6, biflow...)), set(400, biRecord))},
+		"IPFIX, time of the router": {packetIPFIX(now, set(2, template9), start, started(now.Add(-time.Hour))), packetIPFIX(now, set(300, append(record9(now, out), record9(now, back)...)))},
+		"IPFIX, router up for long": {packetIPFIX(now, set(2, template9), start, started(longAgo)), packetIPFIX(now, set(300, append(recordUp(longAgo, out), recordUp(longAgo, back)...)))},
+		"version 5":                 {packet5(now, 0, out, back)},
+		"answer first":              {packet5(now, 0, back), packet5(now, 0, out)},
+		"version 9":                 {packet9(now, 1, set(0, template9)), packet9(now, 1, set(300, append(record9(now, out), record9(now, back)...)))},
+		"template in the packet":    {packet9(now, 1, set(0, template9), set(300, append(append(record9(now, back), record9(now, out)...), 0, 0)))},
+		"IPFIX, both in one":        {packetIPFIX(now, set(2, append(v6, biflow...)), set(400, biRecord))},
 	} {
 		r := newNetflowReader(func(kind string) { t.Errorf("%s: %s", name, kind) })
 		var events []*core.SecurityEvent

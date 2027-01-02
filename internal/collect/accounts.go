@@ -51,7 +51,12 @@ func RemoteAccounts(ctx context.Context, kind, target string) (list []accounts.A
 		list, err = c.accounts(ctx)
 		return list, nil, true, err
 	case "entra":
-		return nil, []string{"the accounts of Entra ID are not read by this report"}, true, nil
+		c := NewEntraCollector(target, "")
+		if err := c.useApp("ENTRA_CLIENT_ID", "ENTRA_CLIENT_SECRET"); err != nil {
+			return nil, nil, true, err
+		}
+		list, notes, err = c.accounts(ctx)
+		return list, notes, true, err
 	}
 	return nil, nil, false, nil
 }

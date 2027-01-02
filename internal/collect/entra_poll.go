@@ -1,6 +1,7 @@
 package collect
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -33,7 +34,8 @@ import (
 // Environment:
 //
 //	ENTRA_CLIENT_ID, ENTRA_CLIENT_SECRET: an app registration with the
-//	application permission AuditLog.Read.All
+//	application permission AuditLog.Read.All, and IdentityRiskEvent.Read.All
+//	for what Microsoft finds after a sign-in
 //
 // Microsoft gives the sign-in log only to tenants with a P1 or P2 licence.
 type EntraCollector struct {
@@ -43,6 +45,7 @@ type EntraCollector struct {
 	login, graph string // tests only point these elsewhere
 	http         *http.Client
 	token        string
+	answered     http.Header // of the last answer
 	until        time.Time
 	notBefore    time.Time // Graph asked to wait
 	mapper       entraMapper
@@ -50,6 +53,7 @@ type EntraCollector struct {
 	state        entraState
 	seen         *lru.Cache[string, struct{}]
 	noSignIns    bool
+	askRisks     time.Time // not before: the last answer was no
 }
 
 const (
@@ -61,6 +65,7 @@ const (
 	entraMaxBehind = 7 * 24 * time.Hour
 	entraStateVers = 1
 	entraMaxWait   = time.Hour
+	entraRisks     = "identityProtection/riskDetections"
 )
 
 type entraState struct {
@@ -68,6 +73,10 @@ type entraState struct {
 	Cursor  time.Time `json:"cursor"`
 	Seen    []string  `json:"seen"`
 }
+
+var entraReasonRX = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
+
+var entraID = regexp.MustCompile(`^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
 
 var entraTenantRX = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{1,126}[a-z0-9])$`)
 
@@ -99,12 +108,8 @@ func (c *EntraCollector) Start(ctx context.Context, bus *core.EventBus, logger z
 }
 
 func (c *EntraCollector) prepare() error {
-	if !entraTenantRX.MatchString(c.tenant) || c.tenant == "common" || c.tenant == "organizations" || c.tenant == "consumers" {
-		return errors.New("entra needs the ID or the domain of your tenant in log_path, such as contoso.onmicrosoft.com")
-	}
-	c.id, c.secret = os.Getenv("ENTRA_CLIENT_ID"), os.Getenv("ENTRA_CLIENT_SECRET")
-	if c.id == "" || c.secret == "" {
-		return errors.New("ENTRA_CLIENT_ID and ENTRA_CLIENT_SECRET are needed for Microsoft Entra ID")
+	if err := c.useApp("ENTRA_CLIENT_ID", "ENTRA_CLIENT_SECRET"); err != nil {
+		return err
 	}
 	if err := loadPollState(c.stateFile, &c.state); err != nil {
 		return fmt.Errorf("entra: %w", err)
@@ -116,6 +121,17 @@ func (c *EntraCollector) prepare() error {
 		c.seen.Add(id, struct{}{})
 	}
 	c.state.Seen = nil
+	return nil
+}
+
+// useApp takes the access of an app registration from two variables.
+func (c *EntraCollector) useApp(id, secret string) error {
+	if !entraTenantRX.MatchString(c.tenant) || c.tenant == "common" || c.tenant == "organizations" || c.tenant == "consumers" {
+		return errors.New("entra needs the ID or the domain of your tenant, such as contoso.onmicrosoft.com")
+	}
+	if c.id, c.secret = os.Getenv(id), os.Getenv(secret); c.id == "" || c.secret == "" {
+		return fmt.Errorf("%s and %s are needed for Microsoft Entra ID", id, secret)
+	}
 	return nil
 }
 
@@ -157,14 +173,28 @@ func (c *EntraCollector) poll(ctx context.Context, publish func(*core.SecurityEv
 
 	var rows []entraRow
 	whole := true
-	for _, log := range []struct{ path, field string }{{"signIns", "createdDateTime"}, {"directoryAudits", "activityDateTime"}} {
-		found, all, err := c.read(ctx, log.path, log.field, c.state.Cursor.Add(-entraOverlap), to)
+	for _, log := range []struct{ path, field string }{{"auditLogs/signIns", "createdDateTime"}, {"auditLogs/directoryAudits", "activityDateTime"}, {entraRisks, "detectedDateTime"}} {
+		if log.path == entraRisks && now.Before(c.askRisks) {
+			continue
+		}
+		overlap := entraOverlap
+		if log.path == entraRisks {
+			overlap = time.Hour // found late, shown later
+		}
+		found, all, err := c.read(ctx, log.path, log.field, c.state.Cursor.Add(-overlap), to)
 		var refused entraStatus
-		if errors.As(err, &refused) && refused.code == http.StatusForbidden && log.path == "signIns" {
+		if errors.As(err, &refused) && refused.code == http.StatusForbidden && log.path == "auditLogs/signIns" {
 			if !c.noSignIns {
 				logger.Warn().Str("source", c.Name()).Msg("Microsoft does not give the sign-in log of this tenant; it needs a P1 or P2 licence and the permission AuditLog.Read.All. Only the audit log is read")
 			}
 			c.noSignIns = true
+			continue
+		}
+		if refused.code == http.StatusForbidden && log.path == entraRisks {
+			if c.askRisks.IsZero() {
+				logger.Info().Str("source", c.Name()).Msg("what Microsoft finds after a sign-in is not read; it needs a P1 or P2 licence and the permission IdentityRiskEvent.Read.All")
+			}
+			c.askRisks = now.Add(time.Hour)
 			continue
 		}
 		if err != nil {
@@ -177,7 +207,7 @@ func (c *EntraCollector) poll(ctx context.Context, publish func(*core.SecurityEv
 			}
 			return "fetch_failed"
 		}
-		if log.path == "signIns" {
+		if log.path == "auditLogs/signIns" {
 			c.noSignIns = false
 		}
 		rows, whole = append(rows, found...), whole && all
@@ -191,6 +221,7 @@ func (c *EntraCollector) poll(ctx context.Context, publish func(*core.SecurityEv
 			continue
 		}
 		if event := c.mapper.read(&rows[i]); event != nil {
+			markEntra(event, &rows[i])
 			if err := publish(event); err != nil {
 				logger.Error().Err(err).Str("source", c.Name()).Msg("an Entra ID event could not be published; it is read again")
 				return "publish_failed"
@@ -215,7 +246,7 @@ func (c *EntraCollector) poll(ctx context.Context, publish func(*core.SecurityEv
 // read returns the records of a time span. whole is false when some are missing.
 func (c *EntraCollector) read(ctx context.Context, log, field string, from, to time.Time) (rows []entraRow, whole bool, err error) {
 	stamp := func(t time.Time) string { return t.UTC().Format(time.RFC3339) }
-	base := c.graph + "/v1.0/auditLogs/" + log
+	base := c.graph + "/v1.0/" + log
 	next := base + "?" + url.Values{
 		"$filter": {field + " ge " + stamp(from) + " and " + field + " le " + stamp(to.Add(time.Second))}, "$top": {fmt.Sprint(entraPage)}}.Encode()
 	whole = true
@@ -227,7 +258,7 @@ func (c *EntraCollector) read(ctx context.Context, log, field string, from, to t
 			Value []json.RawMessage `json:"value"`
 			Next  string            `json:"@odata.nextLink"`
 		}
-		if err := c.get(ctx, next, &answer); err != nil {
+		if err := c.get(ctx, http.MethodGet, next, &answer); err != nil {
 			return nil, false, err
 		}
 		for _, data := range answer.Value {
@@ -246,6 +277,20 @@ func (c *EntraCollector) read(ctx context.Context, log, field string, from, to t
 	return rows, whole, nil
 }
 
+// markEntra names the accounts that an action at Entra ID may change. Apps have
+// the same kind of ID, and they are no people.
+func markEntra(event *core.SecurityEvent, row *entraRow) {
+	user, _ := event.Details["user_id"].(string)
+	actor, _ := event.Details["actor_id"].(string)
+	by, app := row.Initiator.User, row.Initiator.App
+	if entraID.MatchString(user) && event.Details["account_type"] != "service_account" && (app == nil || user != app.Service && user != app.ID) {
+		core.MarkProviderAccount(event, "entra")
+	}
+	if by != nil && by.ID == actor && entraID.MatchString(actor) {
+		core.MarkProviderActor(event, "entra")
+	}
+}
+
 func sameGraphLog(link, base string) bool {
 	a, err := url.Parse(link)
 	b, _ := url.Parse(base)
@@ -253,17 +298,37 @@ func sameGraphLog(link, base string) bool {
 }
 
 type entraStatus struct {
-	code int
-	wait time.Duration
+	code   int
+	reason string // Microsoft's own code for it
+	wait   time.Duration
 }
 
-func (s entraStatus) Error() string { return fmt.Sprintf("Microsoft answered %d", s.code) }
+func (s entraStatus) Error() string {
+	return strings.TrimSpace(fmt.Sprintf("Microsoft answered %d %s", s.code, s.reason))
+}
 
-func (c *EntraCollector) get(ctx context.Context, address string, into any) error {
+// get sends one call with the token, and reads the answer unless into is nil.
+func (c *EntraCollector) get(ctx context.Context, method, address string, into any) error {
+	return c.ask(ctx, method, address, nil, into)
+}
+
+// send changes something and ignores the answer. body becomes JSON, or is nil.
+func (c *EntraCollector) send(ctx context.Context, method, address string, body any) error {
+	if body == nil {
+		return c.ask(ctx, method, address, nil, nil)
+	}
+	text, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	return c.ask(ctx, method, address, bytes.NewReader(text), nil)
+}
+
+func (c *EntraCollector) ask(ctx context.Context, method, address string, body io.Reader, into any) error {
 	if _, err := c.currentToken(ctx); err != nil {
 		return err
 	}
-	err := c.call(ctx, http.MethodGet, address, nil, into)
+	err := c.call(ctx, method, address, body, into)
 	var refused entraStatus
 	if errors.As(err, &refused) && refused.code == http.StatusUnauthorized {
 		c.until = time.Time{}
@@ -296,10 +361,13 @@ func (c *EntraCollector) call(ctx context.Context, method, address string, body 
 	if err != nil {
 		return errors.New("invalid Microsoft Graph address")
 	}
-	if method == http.MethodPost {
+	if strings.HasSuffix(address, "/oauth2/v2.0/token") {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	} else {
 		req.Header.Set("Authorization", "Bearer "+c.token)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
 	}
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.http.Do(req)
@@ -311,8 +379,17 @@ func (c *EntraCollector) call(ctx context.Context, method, address string, body 
 		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	c.answered = resp.Header
+	if resp.StatusCode/100 != 2 {
 		refused := entraStatus{code: resp.StatusCode}
+		var said struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if data, err := core.ReadBoundedResponse(resp.Body, 64<<10); err == nil && json.Unmarshal(data, &said) == nil && entraReasonRX.MatchString(said.Error.Code) {
+			refused.reason = said.Error.Code
+		}
 		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
 			refused.wait = time.Minute
 			if wait, err := time.ParseDuration(resp.Header.Get("Retry-After") + "s"); err == nil && wait > 0 {
@@ -320,6 +397,9 @@ func (c *EntraCollector) call(ctx context.Context, method, address string, body 
 			}
 		}
 		return refused
+	}
+	if into == nil {
+		return nil
 	}
 	data, err := core.ReadBoundedResponse(resp.Body, entraMaxBytes)
 	if err != nil {

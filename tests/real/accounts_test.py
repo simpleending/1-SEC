@@ -76,6 +76,13 @@ def test():
     facts = {name: (listed.get(name, {}).get("admin"), bool(listed.get(name, {}).get("password_changed"))) for name in ("osanna", "osroot", "osben", "osolga")}
     check(f"{ROW} review", facts["osanna"][0] is True and facts["osroot"][0] is True and facts["osolga"] == (False, True),
           f"1sec check --accounts (administrator, password date known): {facts}; notes {done['notes']}")
+    staff = os.path.join(engine.dir, "staff.csv")
+    with open(staff, "w") as f:
+        f.write("person,linux,mail\nAnna Example,osanna,anna@corp.example\nOlga Example,OSOLGA,\n")
+    done = json.loads(engine.cli("check", "--accounts", "--staff", staff, "--format", "json"))
+    listed = {a["name"]: a for a in done["accounts"]}
+    facts = {name: (listed[name].get("owner", ""), "no_owner_in_staff_list" in listed[name]["questions"]) for name in ("osanna", "osben", "osroot")}
+    check(f"{ROW} staff list", facts == {"osanna": ("Anna Example", False), "osben": ("", True), "osroot": ("", True)}, f"owner, and the question for one: {facts}")
     check(f"{ROW} private", secret not in json.dumps(engine.alerts()), "the new password is in no alert")
 
     for program in ("useradd", "usermod", "gpasswd", "passwd", "userdel"):

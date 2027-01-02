@@ -53,9 +53,11 @@ type Shield struct {
 	media       *MediaChecker
 	book        *senderBook
 	bookDone    chan struct{}
-	ages        domainAges // nil unless configured
-	quiet       bool       // a command prints its own answer
+	ages        domainAges   // nil unless configured
+	quiet       bool         // a command prints its own answer
+	domains     *domainWatch // nil unless mail.watch_domains is set
 	toldMu      sync.Mutex
+	moved       []time.Time                   // alerts of the last hour that only came because the mail can be moved
 	told        *lru.Cache[string, time.Time] // findings that are reported once a day
 	repeats     atomic.Int64                  // those not reported again
 	codesRead   atomic.Int64                  // QR codes in pictures
@@ -116,6 +118,13 @@ func (s *Shield) Start(ctx context.Context, bus *core.EventBus, pipeline *core.A
 		ages := maildomain.NewAges()
 		s.ages = ages
 		go ages.Prepare(s.ctx)
+	}
+
+	if len(s.mail.watch) > 0 {
+		if s.domains, err = newDomainWatch(s.mail.watch, cfg.Bus.DataDir); err != nil {
+			return err
+		}
+		go s.watchDomains(s.ctx)
 	}
 
 	go s.commTracker.CleanupLoop(s.ctx)
@@ -1342,6 +1351,7 @@ func (s *Shield) handleCommunicationEvent(event *core.SecurityEvent) {
 	if event.Type != "email_sent" {
 		s.checkOwnDomain(event, headers, subject+"\n"+body)
 		s.checkPerson(event, headers, subject+"\n"+body)
+		s.checkShortLink(event, headers, subject+"\n"+body)
 	}
 	s.checkSenderName(event, messageOrigin(event).domain, subject+"\n"+body)
 
@@ -1439,6 +1449,12 @@ func (s *Shield) handleHighValueRequest(event *core.SecurityEvent) {
 }
 
 func (s *Shield) raiseAlert(event *core.SecurityEvent, severity core.Severity, title, description, alertType string) {
+	s.raiseFraud(event, false, severity, title, description, alertType)
+}
+
+// raiseFraud is raiseAlert for a message that is surely a fraud. Only such a
+// message may be moved out of the inbox, when the owner allows it.
+func (s *Shield) raiseFraud(event *core.SecurityEvent, sure bool, severity core.Severity, title, description, alertType string) {
 	severity, description = firstContact(event, severity, description, alertType)
 	severity, description = s.domainAge(event, severity, description, alertType)
 	newEvent := core.NewDerivedEvent(event, ModuleName, alertType, severity, description)
@@ -1449,12 +1465,15 @@ func (s *Shield) raiseAlert(event *core.SecurityEvent, severity core.Severity, t
 		// Media heuristics and missing coverage never grant local response authority.
 		newEvent.ObservationOnly = true
 	case "gift_card_request", "help_desk_scam", "payment_redirect", "callback_scam", "credential_lure", "svg_attachment", "secret_payment_order", "lure_wave", "disguised_attachment",
-		"own_domain_forged", "own_domain_list", "brand_in_domain", "look_alike_link", "colleague_name", "risky_attachment":
+		"own_domain_forged", "own_domain_list", "brand_in_domain", "look_alike_link", "short_link", "colleague_name", "risky_attachment":
 		// The address is a mail server that honest people use too.
 		newEvent.ObservationOnly = true
 	}
 	newEvent.SourceIP = event.SourceIP
 	newEvent.Details["original_event_id"] = event.ID
+	if sure {
+		core.AllowMailMove(newEvent, event)
+	}
 
 	if s.bus != nil {
 		_ = s.bus.PublishEvent(newEvent)

@@ -83,8 +83,13 @@ func (m *Manager) StartAll(ctx context.Context, cfg core.CollectorsConfig, bus *
 			c = events
 		case "journald":
 			journal := NewJournalCollector(cc.Tag)
+			journal.readServers(cc.Programs)
 			journal.useCheckpointDir(cmp.Or(cc.CheckpointDir, cfg.StateDir))
 			c = journal
+		case "macos_signins":
+			signIns := NewMacSignInCollector(cc.Tag)
+			signIns.useCheckpointDir(cmp.Or(cc.CheckpointDir, cfg.StateDir))
+			c = signIns
 		case "firewall":
 			firewall := NewFirewallCollector(cc.LogPath, cc.Tag)
 			if firewall.journal != nil {
@@ -109,6 +114,10 @@ func (m *Manager) StartAll(ctx context.Context, cfg core.CollectorsConfig, bus *
 			entra := NewEntraCollector(cc.LogPath, cc.Tag)
 			entra.useCheckpointDir(cfg.StateDir)
 			c = entra
+		case "office365":
+			office := NewOfficeCollector(cc.LogPath, cc.Tag)
+			office.useCheckpointDir(cfg.StateDir)
+			c = office
 		case "aws_posture":
 			aws := NewAWSPostureCollector(cc.LogPath, cc.Tag)
 			aws.accepted, aws.unusedRights = cfg.AcceptedFindings, cc.UnusedRights
@@ -129,7 +138,8 @@ func (m *Manager) StartAll(ctx context.Context, cfg core.CollectorsConfig, bus *
 			c = mail
 		case "imap":
 			mailbox := NewIMAPCollector(cc.LogPath, cc.Tag)
-			mailbox.useCheckpointDir(cfg.StateDir)
+			mailbox.useCheckpointDir(cmp.Or(cc.CheckpointDir, cfg.StateDir))
+			mailbox.mayMove = cc.Move
 			c = mailbox
 		case "suricata":
 			c = NewSuricataCollector(cc.LogPath, cc.Tag)
@@ -252,7 +262,7 @@ func (m *Manager) GitHubPollHealth(configured int) GitHubPollHealth {
 }
 
 func pollsRemote(kind string) bool {
-	return kind == "github" || kind == "okta" || kind == "keycloak" || kind == "entra" || kind == "aws_posture" || kind == "aws_s3" || kind == "cluster_posture" || kind == "imap"
+	return kind == "github" || kind == "okta" || kind == "keycloak" || kind == "entra" || kind == "office365" || kind == "aws_posture" || kind == "aws_s3" || kind == "cluster_posture" || kind == "imap"
 }
 
 // RemotePoll is the last poll outcome of one identity provider or AWS source.
@@ -278,6 +288,8 @@ func (m *Manager) RemotePolls() []RemotePoll {
 			out = append(out, RemotePoll{"keycloak", c.pollState(now)})
 		case *EntraCollector:
 			out = append(out, RemotePoll{"entra", c.pollState(now)})
+		case *OfficeCollector:
+			out = append(out, RemotePoll{"office365", c.pollState(now)})
 		case *AWSPostureCollector:
 			out = append(out, RemotePoll{"aws_posture", c.pollState(now)})
 		case *AWSLogsCollector:
@@ -329,7 +341,7 @@ func (m *Manager) RunningTypes() []string {
 		kind, _, _ := strings.Cut(c.Name(), ":")
 		// The hosted dashboard knows these labels.
 		switch kind {
-		case "journald":
+		case "journald", "macos_signins":
 			kind = "authlog" // the same records
 		case "firewall":
 			kind = "pfsense" // both are packets that a firewall wrote down
@@ -341,7 +353,7 @@ func (m *Manager) RunningTypes() []string {
 		if kind == "iis" || kind == "haproxy" {
 			kind = "nginx"
 		}
-		switch kind { // the hosted dashboard does not know "keycloak" and "entra" yet
+		switch kind { // the hosted dashboard does not know "keycloak", "entra" and "office365" yet
 		case "nginx", "authlog", "jsonlog", "pfsense", "github", "okta", "aws_posture", "windows_signins", "windows_events", "falco", "tetragon", "sysmon", "wazuh", "osquery", "mail":
 			if !slices.Contains(kinds, kind) {
 				kinds = append(kinds, kind)

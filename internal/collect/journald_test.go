@@ -250,6 +250,14 @@ func (f *fakeJournal) start(ctx context.Context, state string) *JournalCollector
 		cmd.Env = env
 		return cmd
 	}
+	f.take(c)
+	if err := c.Start(ctx, nil, zerolog.Nop()); err != nil {
+		f.t.Fatal(err)
+	}
+	return c
+}
+
+func (f *fakeJournal) take(c *JournalCollector) {
 	c.publish = func(event *core.SecurityEvent) bool {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -260,10 +268,6 @@ func (f *fakeJournal) start(ctx context.Context, state string) *JournalCollector
 		f.events = append(f.events, event)
 		return true
 	}
-	if err := c.Start(ctx, nil, zerolog.Nop()); err != nil {
-		f.t.Fatal(err)
-	}
-	return c
 }
 
 func (f *fakeJournal) users() (names []string) {

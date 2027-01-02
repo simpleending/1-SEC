@@ -8,6 +8,9 @@ DNP3. Nothing leaves the runner.
 1. Ordinary reads and writes stay quiet, also after a restart. The device list
    and the learned contacts survive it. The learning time is over because the
    test moves its start back in the saved file: nobody can wait 14 days here.
+   The start of the device list is moved back too, so that the office laptop, which
+   gets its address from a real DHCP server, is a new device. Then another network
+   card gets the same address, and the first one comes back.
 2. A stranger writes 950 C with a limit of 400 C, an office computer writes, and
    the control room restarts the controller by DNP3.
 3. SAMPLES, not live traffic: the logs that CISA publishes with its parsers for
@@ -41,7 +44,7 @@ WORK = tempfile.mkdtemp(prefix="plant-")
 os.chmod(WORK, 0o755)
 PLC, CONTROL_ROOM, STRANGER = "10.20.0.10", "10.20.0.20", "10.20.0.66"
 GATEWAY, OFFICE = "10.77.0.1", "10.77.0.7"  # the machines of GitHub are in 10.1.0.0
-LAPTOP_MAC = "00:11:22:33:44:55"
+LAPTOP_MAC, OTHER_MAC = "00:11:22:33:44:55", "00:11:22:33:44:66"
 ICSNPP = os.path.abspath(os.environ["ICSNPP"])
 SERIOUS = ("MEDIUM", "HIGH", "CRITICAL")
 RUNNING = []
@@ -265,6 +268,7 @@ def learned(e):
     with open(path) as f:
         saved = json.load(f)
     early = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    saved["since"] = early
     for device in saved["devices"]:
         if "learn_since" in device:
             device["learn_since"] = early
@@ -273,13 +277,18 @@ def learned(e):
 
 
 def lease():
-    """An office laptop asks a real DHCP server for an address."""
+    """An office laptop asks a real DHCP server for an address. The server was told
+    to give the same one to another network card."""
     background("dnsmasq", "--keep-in-foreground", "--port=0", "--user=root", "--interface=lab0", "--bind-interfaces",
-               "--dhcp-range=10.77.0.100,10.77.0.150,1h", "--dhcp-authoritative", "--dhcp-leasefile=" + os.path.join(WORK, "leases"))
+               "--dhcp-range=10.77.0.100,10.77.0.150,1h", f"--dhcp-host={LAPTOP_MAC},{OTHER_MAC},10.77.0.120", "--dhcp-authoritative", "--dhcp-leasefile=" + os.path.join(WORK, "leases"))
     time.sleep(2)
+    return ask(LAPTOP_MAC)
+
+
+def ask(mac):
     done = plant("udhcpc", "-i", "lab1", "-n", "-q", "-f", "-s", "/bin/true", "-x", "hostname:anna-laptop", check_exit=False, timeout=60)
     given = [line.split() for line in text(os.path.join(WORK, "leases")).splitlines()]
-    address = next((x[2] for x in given if x[1] == LAPTOP_MAC), "")
+    address = next((x[2] for x in given if x[1] == mac), "")
     if not address:
         raise RuntimeError("no address was given: " + done.stdout + done.stderr + text(os.path.join(WORK, "dnsmasq.log")))
     return address
@@ -318,10 +327,21 @@ def live():
             laptop = wait(lambda e=e: devices(e).get(address), 150, 2) or {}
             named = laptop.get("name") == "anna-laptop" or name == "Suricata"  # it logs the answer, which need not have the name
             check(f"{ROW} {name} DHCP", laptop.get("mac") == LAPTOP_MAC and named, f"{address} is listed as {laptop.get('name')} with {laptop.get('mac')}")
+            expect_one(f"{name} new device", e, "new_device", "LOW", address)
+            check(f"{ROW} {name} one owner", not e.alerts("iot_shield", "device_address_twice"), "one laptop with one address is not reported")
             damaged = coverage(e).get("unconfirmed_lines") or 0
             check(f"{ROW} {name} readable", damaged == 0, f"records that were not understood: {damaged}")
             shown = sh(BIN, "devices", "--config", e.path, env=e.env(), cwd=e.folder, check_exit=False)
             check(f"{ROW} {name} command", shown.returncode == 0 and PLC in shown.stdout, f"1sec devices exits {shown.returncode} and shows the controller")
+
+        for mac in (OTHER_MAC, LAPTOP_MAC):
+            plant("ip", "link", "set", "lab1", "address", mac)
+            again = ask(mac)
+            if again != address:
+                raise RuntimeError(f"{mac} got {again}, not {address}")
+            time.sleep(5)
+        for name, e in engines.items():
+            expect_one(f"{name} address twice", e, "device_address_twice", "MEDIUM", address)
     finally:
         for e in engines.values():
             e.stop()
