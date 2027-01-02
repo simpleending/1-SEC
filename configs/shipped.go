@@ -17,8 +17,6 @@ var shipped []byte
 var earlier = map[string]bool{
 	"bc060eddcf0742fff6b398aa9f2f73fc1b62633a7f2644944dcfbb0d4027dfaa": true, // 0.7.1
 	"1d4aa1334ed0e71003fa2ac378fec55a6eccb52c79b923ce695ab23055fa1617": true,
-	"8d4d678898f1a68cfe3f953312a28ef714b39c40ca531d1f1c8a26efb998fe45": true, // 0.7.2
-	"95247671f71613cd70299c9ef6653151bce05294af625e842467ec6ff9545060": true,
 }
 
 // Unchanged reports whether data is still the file of a release. Line

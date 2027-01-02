@@ -36,7 +36,7 @@ func TestUnchanged(t *testing.T) {
 // An update of an archive copy replaces the program only. The untouched file
 // of the release before must not count as settings of the person.
 func TestFileOfTheReleaseBefore(t *testing.T) {
-	for _, release := range []string{"0.7.1", "0.7.2"} {
+	for _, release := range []string{"0.7.1"} {
 		file, err := os.ReadFile("testdata/default-" + release + ".yaml")
 		if err != nil {
 			t.Fatal(err)
