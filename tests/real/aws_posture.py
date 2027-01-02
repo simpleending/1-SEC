@@ -14,7 +14,7 @@ and the services that give keys to an EC2 machine or a container. The AWS librar
 for Python reads both first, so their form is the one that it expects.
 
 Needs: a venv with moto-requirements.txt, the AWS CLI, the test binary of
-internal/collect in ONESEC_COLLECT_TEST, and 123456789012.localhost in
+internal/collect in ONESEC_COLLECT_TEST, the program in ONESEC_BIN, and 123456789012.localhost in
 /etc/hosts (the AWS CLI puts the account in front of the host for S3 Control).
 No AWS account and no real key: everything stays on 127.0.0.1.
 """
@@ -312,6 +312,7 @@ def rows(made):
 
     fix(first, later, made)
     after = scan("after", state=state)
+    compliance(first, after)
     left = after["open"]
     # No API switches on a second factor for the root user, and Moto answers with
     # every disk snapshot, shared or not.
@@ -399,6 +400,29 @@ def unused(later):
     lib.check("who used nothing is Medium, who used one service of three is Low, who used all is quiet",
               set(own) == {"user/boss", "role/own"} and own["user/boss"][0] == "MEDIUM" and own["role/own"][0] == "LOW" and "only 1 of 3" in own["role/own"][1] and "s3" in own["role/own"][1], own)
     lib.check("the other findings are the same as without the setting", {f for f in found["open"] if f[0] != "unused_rights"} == later["open"], len(found["open"]))
+
+
+def compliance(first, after):
+    """What `1sec compliance` says about the same results, before and after the fix."""
+    def report(status, code=200):
+        class Engine(Answers):  # only hands over what the scan found
+            def do_GET(self):
+                reply = {"/api/v1/modules": {"modules": []}, "/api/v1/alerts": {"alerts": []}, "/api/v1/status": {"aws_posture": [status]}}
+                self.send(code, json.dumps(reply.get(self.path.split("?")[0], {})), "application/json")
+        server, port = serve(Engine)
+        try:
+            done = lib.sh(lib.BIN, "compliance", "--framework", "soc2", "--json", "--port", str(port), "--api-key", "made-up", env=ENV)
+        finally:
+            server.shutdown()
+        return {line["id"]: line["settings"] for line in json.loads(done.stdout)["requirements"]}
+    before, fixed, silent = report(first["Status"]), report(after["Status"]), report({}, 503)
+    asks = {"CC6.1": {"user_without_mfa", "database_unencrypted", "bucket_policy_public"}, "CC6.6": {"open_ingress", "all_ports_open", "public_database"}, "CC7.1": {"imdsv1_allowed", "guardduty_off"}}
+    for requirement, faults in asks.items():
+        red, green = before[requirement][0], fixed[requirement][0]
+        lib.check(f"{requirement} names the planted faults with the date, and not after the fix",
+                  faults <= set(red["failed_checks"]) and red["checked_at"][:10] == time.strftime("%Y-%m-%d", time.gmtime()) and not faults & set(green["failed_checks"]) and green["pass"] > red["pass"], (red, green))
+        lib.check(f"{requirement}: without the engine there is no result and no pass", silent[requirement] == [], silent[requirement])
+    lib.check("a check that could not be made is unknown for CC6.1", before["CC6.1"][0]["unknown"] >= 1, before["CC6.1"][0]["unknown"])
 
 
 def sign_in(first):

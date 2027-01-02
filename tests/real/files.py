@@ -1,6 +1,6 @@
 """`1sec check --files` and `--cluster` against the verdict of the real programs.
 
-Usage: files.py standards | cluster | repeat | docker | terraform. The first three
+Usage: files.py standards | cluster | repeat | docker | evidence | terraform. The first three
 need a throwaway cluster (kind) as the current context of kubectl.
 """
 import copy
@@ -366,6 +366,9 @@ def repeat():
         once = {(c, r) for c, r in failed({"findings": [f for f in scan("--cluster", "--kubeconfig", conf)["findings"] if not f.get("system")]})}
         check(row, status["state"] == "current" and status["open_total"] == len(once) and mine <= once, f"the engine has the same {len(once)} findings as the command")
         check(row, [a["type"] for a in new] == ["cluster_first_look"] and "Pod repeat/old" in new[0]["description"], "the first look gives one alert with the worst")
+        told_by = sh(BIN, "compliance", "--framework", "soc2", "--json", "--port", str(engine.port), "--api-key", engine.key, env=engine.env())
+        line = {q["id"]: q["settings"] for q in json.loads(told_by.stdout)["requirements"]}["CC7.1"]
+        check(row, len(line) == 1 and "k8s-privileged" in line[0]["failed_checks"] and line[0]["pass"] > 0 and line[0].get("checked_at"), f"the compliance view has the result of the engine {line}")
         new, *_ = look("same again")
         check(row, not new, f"nothing new gives no alert, also after a restart {len(new)}")
 
@@ -509,6 +512,32 @@ resource "aws_sns_topic_policy" "later" {
 """
 
 
+def evidence():
+    """`1sec compliance` with saved results: a fault is red, a right file is a pass, and no result is none."""
+    row = "COMPLIANCE"
+    def lines(*results):
+        done = sh(BIN, "compliance", "--framework", "iso27001", "--json", "--port", "1", "--timeout", "1s", *(x for r in results for x in ("--result", r)))
+        return {q["id"]: q["settings"] for q in json.loads(done.stdout)["requirements"]}
+    def saved(name, text):
+        folder = os.path.dirname(write(f"{name}/Dockerfile", text))
+        out = os.path.join(FOLDER, name + ".json")
+        sh(BIN, "check", "--files", folder, "--json", "--output", out, check_exit=False)
+        return out
+    bad, good = saved("bad-image", f"FROM {IMAGE}\nENV DB_PASSWORD=made-up-value-31\nRUN id\n"), saved("good-image", f"FROM {IMAGE}\nUSER 10001\nRUN id\n")
+    red, green, none = lines(bad)["A.8.9"], lines(good)["A.8.9"], lines()
+    check(row, len(red) == 1 and "docker-root-user" in red[0]["failed_checks"] and red[0].get("checked_at"), f"the planted fault is named {red}")
+    check(row, len(green) == 1 and not green[0]["failed_checks"] and green[0]["pass"] > 0, f"the right file has only passes {green}")
+    check(row, "docker-secret-value" in lines(bad)["A.5.17"][0]["failed_checks"], "the password in the file counts for the requirement about secrets")
+    check(row, none and not any(none.values()), "without a result there is no pass anywhere")
+    with open(good) as f:
+        old = json.load(f)
+    old["made_at"] = "2020-01-01T00:00:00Z"
+    stale = lines(write("old.json", old))["A.8.9"][0]
+    check(row, stale["pass"] == 0 and stale["unknown"] > 0 and stale["stale"], f"an old result is no pass {stale}")
+    both = lines(bad, good)["A.8.9"]
+    check(row, len(both) == 2, "two results stand side by side")
+
+
 def terraform():
     """A plan of the real program with the real AWS provider. No account is used."""
     row = "TERRAFORM"
@@ -535,4 +564,4 @@ def terraform():
 
 if __name__ == "__main__":
     name = sys.argv[1]
-    run_row(name.upper(), {"standards": standards, "cluster": cluster, "repeat": repeat, "docker": docker, "terraform": terraform}[name])
+    run_row(name.upper(), {"standards": standards, "cluster": cluster, "repeat": repeat, "docker": docker, "evidence": evidence, "terraform": terraform}[name])

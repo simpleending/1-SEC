@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,20 +9,28 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/1sec-project/1sec/internal/collect"
 	"github.com/1sec-project/1sec/internal/compliance"
 	"github.com/1sec-project/1sec/internal/core"
+	"github.com/1sec-project/1sec/internal/filecheck"
 	"github.com/1sec-project/1sec/internal/hostcheck"
 )
 
-const complianceUsage = "usage: 1sec compliance --framework pci|hipaa|soc2|nist|iso27001 [--days 30] [--json]"
+const complianceUsage = "usage: 1sec compliance --framework pci|hipaa|soc2|nist|iso27001 [--days 30] [--result FILE] [--json]"
 
 func cmdCompliance(args []string) {
 	fs := flag.NewFlagSet("compliance", flag.ExitOnError)
 	framework := fs.String("framework", "", "pci, hipaa, soc2, nist or iso27001")
 	days := fs.Int("days", 30, "Count alerts of the last days (1 to 365)")
+	var results []string
+	fs.Func("result", "A JSON result of 1sec check --files, --cluster or --github (can be repeated)", func(file string) error {
+		results = append(results, file)
+		return nil
+	})
 	configPath := fs.String("config", "configs/default.yaml", "Config file path")
 	host := fs.String("host", "", "API host override")
 	port := fs.Int("port", 0, "API port override")
@@ -60,6 +69,14 @@ func cmdCompliance(args []string) {
 			notes = append(notes, "The alert list of the engine is full, so the alert counts can be too low.")
 		}
 	}
+	saved, err := savedSettings(results)
+	if err != nil {
+		errorf("%v", err)
+	}
+	evidence.Settings = append(evidence.Settings, saved...)
+	if len(evidence.Settings) == 0 {
+		notes = append(notes, "No settings of AWS, clusters, files or GitHub were checked. That is unknown, not a pass. Use the sources aws_posture and cluster_posture of the engine, or --result with a saved result.")
+	}
 	if *days > 30 {
 		notes = append(notes, "The engine keeps alerts for 30 days. Older alerts are not counted.")
 	}
@@ -94,6 +111,9 @@ func engineEvidence(base, apiKey string, timeout time.Duration) (compliance.Evid
 		return e, []string{fmt.Sprintf("Module states and alerts are unknown: %v", err)}
 	}
 	e.Modules = modules
+	if e.Settings, err = engineSettings(base, apiKey, timeout); err != nil {
+		notes = append(notes, fmt.Sprintf("The results about AWS and clusters are unknown: %v", err))
+	}
 	if e.Alerts, err = engineAlerts(base, apiKey, timeout); err != nil {
 		notes = append(notes, fmt.Sprintf("Alert counts are unknown: %v", err))
 	}
@@ -120,6 +140,70 @@ func engineModules(base, apiKey string, timeout time.Duration) (map[string]compl
 		modules[m.Name] = compliance.Module{Enabled: m.Enabled, Activity: m.Activity.State, Events: m.Activity.Handled, LastEvent: m.Activity.LastEvent}
 	}
 	return modules, nil
+}
+
+// engineSettings reads what the sources aws_posture and cluster_posture found last.
+func engineSettings(base, apiKey string, timeout time.Duration) ([]compliance.Settings, error) {
+	body, err := apiGet(base+"/api/v1/status", apiKey, timeout)
+	if err != nil {
+		return nil, err
+	}
+	var reply struct {
+		AWS      []collect.AWSPostureReport     `json:"aws_posture"`
+		Clusters []collect.ClusterPostureReport `json:"cluster_posture"`
+	}
+	if json.Unmarshal(body, &reply) != nil {
+		return nil, errors.New("the engine gave an answer that is no status")
+	}
+	var all []compliance.Settings
+	add := func(source, state string, at time.Time) *compliance.Settings {
+		s := compliance.Settings{Source: source, At: at, Checks: map[string]string{}}
+		if state != "current" && state != "partial" { // partial has its own unknown checks
+			s.Stale = "the last look did not work or is overdue"
+		}
+		all = append(all, s)
+		return &all[len(all)-1]
+	}
+	result := func(text string, accepted int) string {
+		if text == compliance.SettingPass && accepted > 0 {
+			return compliance.SettingAccepted
+		}
+		return text
+	}
+	for _, a := range reply.AWS {
+		s := add("AWS account "+cmp.Or(a.Account, "unknown"), a.State, a.LastScan)
+		for _, c := range a.Checks {
+			s.Checks[c.Finding] = result(c.Result, c.Accepted)
+		}
+	}
+	for _, k := range reply.Clusters {
+		s := add("cluster "+k.Cluster, k.State, k.LastLook)
+		for _, c := range k.Checks {
+			s.Checks[c.Check] = result(c.Result, c.Accepted)
+		}
+	}
+	return all, nil
+}
+
+// savedSettings reads results that were saved with --json.
+func savedSettings(files []string) ([]compliance.Settings, error) {
+	var all []compliance.Settings
+	for _, name := range files {
+		f, err := os.Open(name) // #nosec G304 -- the person names this file
+		if err != nil {
+			return nil, fmt.Errorf("opening the saved result: %w", err)
+		}
+		report, err := filecheck.ReadReport(f)
+		_ = f.Close()
+		switch {
+		case err != nil:
+			return nil, fmt.Errorf("%s: %w", name, err)
+		case report.NewOnly:
+			return nil, fmt.Errorf("%s was made with --new-only, so it does not have everything", name)
+		}
+		all = append(all, compliance.FromReport(report, filepath.Base(name)))
+	}
+	return all, nil
 }
 
 func engineAlerts(base, apiKey string, timeout time.Duration) ([]compliance.Alert, error) {
@@ -180,7 +264,23 @@ func renderCompliance(w io.Writer, r compliance.Report) {
 				}
 			}
 		}
-		if len(q.Modules)+len(q.Checks) == 0 {
+		for _, s := range q.Settings {
+			when := "date unknown"
+			if s.At != nil {
+				when = s.At.UTC().Format("2006-01-02 15:04") + " UTC"
+			}
+			fmt.Fprintf(w, "  Settings:    %s, %s: %d pass, %d fail, %d unknown, %d accepted\n", oneLine(s.Source), when, s.Pass, s.Fail, s.Unknown, s.Accepted)
+			if s.Stale != "" {
+				fmt.Fprintf(w, "    No pass counts: %s\n", s.Stale)
+			}
+			if len(s.Failed) > 0 {
+				fmt.Fprintf(w, "    FAIL    %s\n", strings.Join(s.Failed, ", "))
+			}
+		}
+		if len(q.Topics) > 0 && len(q.Settings) == 0 {
+			fmt.Fprintf(w, "  Settings:    no check was made (unknown)\n")
+		}
+		if len(q.Modules)+len(q.Checks)+len(q.Topics) == 0 {
 			fmt.Fprintf(w, "  No host check on this system gives evidence for this.\n")
 		}
 		switch {

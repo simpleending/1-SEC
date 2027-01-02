@@ -30,6 +30,9 @@ jobs:
           echo "ONESEC_BIN=$PWD/bin/1sec" >> "$GITHUB_ENV"
       - name: Dockerfiles
         run: docker pull -q alpine:3.24 && python3 tests/real/files.py docker
+      - name: Saved results in the compliance view
+        if: ${{ !cancelled() }}
+        run: python3 tests/real/files.py evidence
       - name: Terraform plan
         if: ${{ !cancelled() }}
         run: python3 tests/real/files.py terraform

@@ -32,6 +32,8 @@ type Evidence struct {
 	Modules map[string]Module
 	Alerts  []Alert
 	Host    []hostcheck.Result
+
+	Settings []Settings // of AWS, clusters, files and GitHub; empty means that nobody checked them
 }
 
 // ModuleLine says if a module runs and has received data.
@@ -50,6 +52,9 @@ type Line struct {
 	Modules []ModuleLine       `json:"modules"`
 	Checks  []hostcheck.Result `json:"host_checks"`
 	Alerts  *int               `json:"alerts_in_period"` // null when unknown or when a zero would say nothing
+
+	Topics   []string       `json:"setting_topics"` // what the checks of settings are about here
+	Settings []SettingsLine `json:"settings"`       // empty means that no check was made, which is no pass
 }
 
 // Report is the compliance view of one framework.
@@ -91,7 +96,7 @@ func Build(f Framework, e Evidence, since, until time.Time) Report {
 	r := Report{Framework: f.Key, Name: f.Name, Notice: Notice, Since: since, Until: until,
 		NotCovered: f.NotCovered, Notes: []string{}, Requirements: make([]Line, 0, len(f.Requirements))}
 	for _, q := range f.Requirements {
-		line := Line{ID: q.ID, About: q.About, Limit: q.Limit, Modules: []ModuleLine{}, Checks: []hostcheck.Result{}}
+		line := Line{ID: q.ID, About: q.About, Limit: q.Limit, Modules: []ModuleLine{}, Checks: []hostcheck.Result{}, Topics: slices.Concat([]string{}, q.Topics), Settings: []SettingsLine{}}
 		for _, name := range q.Modules {
 			line.Modules = append(line.Modules, moduleLine(name, e.Modules))
 		}
@@ -99,6 +104,11 @@ func Build(f Framework, e Evidence, since, until time.Time) Report {
 		for _, result := range e.Host {
 			if slices.Contains(q.Checks, result.ID) {
 				line.Checks = append(line.Checks, result)
+			}
+		}
+		for _, s := range e.Settings {
+			if found, ok := settingsLine(s.tooOld(since), q.Topics); ok {
+				line.Settings = append(line.Settings, found)
 			}
 		}
 		if e.Alerts != nil {

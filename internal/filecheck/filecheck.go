@@ -77,6 +77,7 @@ type Counts struct {
 // Report is the result of one run.
 type Report struct {
 	Format   string            `json:"format"`
+	Made     time.Time         `json:"made_at,omitzero"`
 	NewOnly  bool              `json:"new_only,omitempty"`
 	Cluster  bool              `json:"cluster,omitempty"` // objects of a running cluster, not files
 	GitHub   string            `json:"github,omitempty"`  // the repository whose settings these are
