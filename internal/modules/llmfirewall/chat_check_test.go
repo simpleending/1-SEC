@@ -167,8 +167,8 @@ func TestCheckWithoutResult(t *testing.T) {
 
 func TestCheckSurvivesAPanic(t *testing.T) {
 	f, _ := checker(t, chatCheck(map[string]any{"if_unchecked": "block"}))
-	// No nil pointer here: Windows then needs more of the stack than Go keeps
-	// free, and with some processors that ends the whole program.
+	// No nil pointer here: with one, a test run on Windows once ended with a
+	// stack that was too small for the record of the fault. It was never repeated.
 	f.sessions, _ = lru.NewWithEvict(1, func(string, *sessionNotes) { panic("a mistake in the program") })
 	f.sessions.Add("another conversation", &sessionNotes{})
 	r := ask(t, f, CheckRequest{Direction: "prompt", Messages: []CheckMessage{{Role: "system", Text: "You are kind."}, {Role: "user", Text: plainMessage}}, SessionID: "s"})
