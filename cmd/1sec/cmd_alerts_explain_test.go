@@ -70,6 +70,17 @@ func TestPrintExplanation(t *testing.T) {
 	}
 
 	buf.Reset()
+	out.AlertTitle, out.AlertSeverity, out.AlertStatus = "", "", ""
+	out.Incident = &aiengine.ExplainedCase{ID: "inc-1", Title: "An attack", Severity: "HIGH", State: "open", Alerts: 7}
+	printExplanation(&buf, out)
+	got = buf.String()
+	for _, want := range []string{"Incident:  An attack", "HIGH, as 1-SEC rated it", "open, 7 alerts", "4 more alert(s) of this incident"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%q is missing in:\n%s", want, got)
+		}
+	}
+
+	buf.Reset()
 	printExplainPrompt(&buf, aiengine.Explanation{Cloud: true, Connection: "anthropic", Model: "m", Destination: "https://api.example/v1", Request: `{"a":1}`,
 		Names: map[string]string{"USER_1": "kim"}, Orders: 2})
 	got = buf.String()

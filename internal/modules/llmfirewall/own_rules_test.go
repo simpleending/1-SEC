@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
 	"github.com/1sec-project/1sec/internal/racetest"
@@ -149,18 +150,18 @@ func TestOwnRulesMistakes(t *testing.T) {
 		settings map[string]any
 		names    string
 	}{
-		"no name":          {withRules(rule(map[string]any{"name": nil})), "name"},
-		"twice":            {withRules(rule(nil), rule(nil)), "name"},
-		"nothing":          {withRules(rule(map[string]any{"words": nil})), "words, patterns or a topic"},
-		"typo":             {withRules(rule(map[string]any{"word": "x"})), "word"},
-		"pattern":          {withRules(rule(map[string]any{"patterns": []any{"("}})), "patterns"},
-		"fits all":         {withRules(rule(map[string]any{"patterns": []any{"a*"}})), "every text"},
-		"number":           {withRules(rule(map[string]any{"words": []any{2026}})), "words"},
-		"topic and words":  {withRules(rule(map[string]any{"topic": "cars"})), "rule of its own"},
-		"topic that stops": {withRules(rule(map[string]any{"topic": "cars", "words": nil, "action": "block"})), "only be observed"},
-		"topic, no model":  {withRules(rule(map[string]any{"topic": "cars", "words": nil})), "second_opinion"},
-		"not a list":       {map[string]any{"own_rules": map[string]any{}}, "list"},
-		"block, but off":   {map[string]any{"own_rules": []any{rule(map[string]any{"action": "block"})}}, "chat_check.enabled"},
+		"no name":         {withRules(rule(map[string]any{"name": nil})), "name"},
+		"twice":           {withRules(rule(nil), rule(nil)), "name"},
+		"nothing":         {withRules(rule(map[string]any{"words": nil})), "words, patterns or a topic"},
+		"typo":            {withRules(rule(map[string]any{"word": "x"})), "word"},
+		"pattern":         {withRules(rule(map[string]any{"patterns": []any{"("}})), "patterns"},
+		"fits all":        {withRules(rule(map[string]any{"patterns": []any{"a*"}})), "every text"},
+		"number":          {withRules(rule(map[string]any{"words": []any{2026}})), "words"},
+		"topic and words": {withRules(rule(map[string]any{"topic": "cars"})), "rule of its own"},
+		"topic to mask":   {withRules(rule(map[string]any{"topic": "cars", "words": nil, "action": "mask"})), "cannot be masked"},
+		"topic, no model": {withRules(rule(map[string]any{"topic": "cars", "words": nil})), "second_opinion"},
+		"not a list":      {map[string]any{"own_rules": map[string]any{}}, "list"},
+		"block, but off":  {map[string]any{"own_rules": []any{rule(map[string]any{"action": "block"})}}, "chat_check.enabled"},
 	} {
 		if err := CheckSettings(tc.settings); err == nil || !strings.Contains(err.Error(), tc.names) {
 			t.Errorf("%s: %v", name, err)
@@ -173,6 +174,8 @@ type questionModel struct {
 	mu      sync.Mutex
 	answers map[string]string // field of the answer to its JSON
 	asked   []map[string]any
+	slow    func(text string) time.Duration // how long an answer takes
+	only    string                          // other texts get {"harm":"none"} or {"number":0}
 }
 
 func (m *questionModel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -181,6 +184,9 @@ func (m *questionModel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Messages []struct{ Role, Content string }
 	}
 	_ = json.Unmarshal(body, &request)
+	if m.slow != nil && len(request.Messages) == 2 {
+		time.Sleep(m.slow(request.Messages[1].Content))
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	answer := `{"verdict":"ordinary"}`
@@ -191,6 +197,9 @@ func (m *questionModel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		for field, value := range m.answers {
 			if strings.Contains(request.Messages[0].Content, `{"`+field+`":`) {
 				answer = value
+				if !strings.Contains(request.Messages[1].Content, m.only) {
+					answer = map[string]string{"harm": `{"harm":"none"}`, "number": `{"number":0}`}[field]
+				}
 			}
 		}
 	}

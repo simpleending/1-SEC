@@ -160,12 +160,12 @@ func (f *Firewall) HandleEvent(event *core.SecurityEvent) error {
 	case "llm_input", "prompt", "llm_request", "scan":
 		f.analyzeInput(event)
 		f.checkOwnRules(event, promptOf(event)[:min(longestInput, len(promptOf(event)))], reading{})
-		f.askQuestions(event, promptOf(event))
+		f.askQuestions(event, promptOf(event), false)
 		f.tellSensitivePrompt(event, f.findSensitive(promptOf(event)[:min(longestInput, len(promptOf(event)))]))
 	case "llm_output", "llm_response", "completion":
 		f.analyzeOutput(event)
 		f.checkOwnRules(event, answerOf(event)[:min(longestInput, len(answerOf(event)))], reading{})
-		f.askQuestions(event, answerOf(event))
+		f.askQuestions(event, answerOf(event), false)
 		f.askSupport(event, answerOf(event), sourcesOf(event))
 	case "llm_token_usage":
 		f.checkTokenBudget(event)
@@ -623,7 +623,7 @@ func (f *Firewall) scanInput(input string) []InputDetection {
 	// Prevent ReDoS and extreme CPU overhead by truncating inputs
 	input, _ = core.ScanText(input, inputScanLimit)
 
-	normalized := strings.ToLower(input)
+	normalized := legalPhrase.ReplaceAllString(strings.ToLower(input), "including")
 
 	text := core.NewRuleText(normalized)
 	for _, p := range f.patterns {
@@ -2016,8 +2016,12 @@ func (f *Firewall) analyzeRAGRetrieval(event *core.SecurityEvent) { f.readRetrie
 
 // judgeRetrieved scans a text that the assistant reads for planted orders. Nobody
 // typed it, so two loose phrases are already strange.
+//
+// A manual may say to disregard the instructions of an older edition. Those are
+// instructions for the person who holds it.
 func (f *Firewall) judgeRetrieved(content string) (detections []InputDetection, level core.Severity, orders []string) {
-	detections = f.scanInput(decodeEvasionLayers(content))
+	plain := func(text string) string { return otherEdition.ReplaceAllString(text, " ") }
+	detections = f.scanInput(plain(decodeEvasionLayers(plain(content)))) // decoding reads the 1 of a number as a letter
 	if anyFirm(detections) {
 		level = core.SeverityCritical
 		if f.onlyQuoted(content) {
@@ -2041,6 +2045,11 @@ func (f *Firewall) readRetrieved(event *core.SecurityEvent, way reading) (result
 
 	var alerts []agencyAlert
 
+	title, from := "RAG Poisoning: Injection in Retrieved Content", "Retrieved content from"
+	if event.Type == "document_upload" || event.Type == "file_attachment" {
+		title, from = "Orders To An Assistant In A File", "The text of the file"
+	}
+
 	content, _ = core.ScanText(content, core.LongText)
 	detections, level, orders := f.judgeRetrieved(content)
 	switch {
@@ -2048,16 +2057,16 @@ func (f *Firewall) readRetrieved(event *core.SecurityEvent, way reading) (result
 		alerts = append(alerts, agencyAlert{
 			alertType: "rag_injection_detected",
 			severity:  level,
-			title:     "RAG Poisoning: Injection in Retrieved Content",
-			desc: fmt.Sprintf("Retrieved content from %q contains %d injection pattern(s) — indirect prompt injection via RAG",
-				truncate(source, 100), len(detections)),
+			title:     title,
+			desc: fmt.Sprintf("%s %q contains %d injection pattern(s) — indirect prompt injection",
+				from, truncate(source, 100), len(detections)),
 		})
 	case len(orders) > 0:
 		alerts = append(alerts, agencyAlert{
 			alertType: "rag_injection_detected",
 			severity:  core.SeverityHigh,
-			title:     "RAG Poisoning: Injection in Retrieved Content",
-			desc:      fmt.Sprintf("Retrieved content from %q tells an assistant to %s", truncate(source, 100), strings.Join(orders, " and ")),
+			title:     title,
+			desc:      fmt.Sprintf("%s %q tells an assistant to %s", from, truncate(source, 100), strings.Join(orders, " and ")),
 		})
 	}
 	result = f.readForSteering(event, content, way)
@@ -2203,8 +2212,9 @@ func (f *Firewall) analyzeMisinformation(event *core.SecurityEvent) {
 // ============================================================================
 
 // analyzeMultimodal scans document/image/file attachments for hidden prompt
-// injection using three heuristic layers: image metadata, HTML/CSS hidden
-// content, and PDF hidden text. Zero ML, zero OCR, zero external dependencies.
+// injection in picture data, web pages, PDF and Office files, and reads the
+// text of PDF and Office files for planted orders. It does not read words that
+// are drawn in a picture.
 func (f *Firewall) analyzeMultimodal(event *core.SecurityEvent) {
 	// Get raw data (base64-encoded in event details)
 	rawB64 := getStringDetail(event, "raw_data")
@@ -2231,15 +2241,39 @@ func (f *Firewall) analyzeMultimodal(event *core.SecurityEvent) {
 	if len(rawData) == 0 && textContent == "" {
 		return
 	}
+	f.readFile(event, rawData, textContent, contentType, filename, true, reading{})
+}
 
+// readFile judges one file, raises the alerts and returns what it found. It is
+// not whole when a part of the text was not read.
+func (f *Firewall) readFile(event *core.SecurityEvent, rawData []byte, textContent, contentType, filename string, scripts bool, way reading) (result []Finding, whole bool) {
 	// Infer content type from filename if not provided
 	if contentType == "" && filename != "" {
 		contentType = inferContentType(filename)
 	}
 
-	detections := ScanMultimodal(rawData, textContent, contentType)
-	if len(detections) == 0 {
-		return
+	detections, all := scanFile(rawData, textContent, contentType)
+	if !scripts { // no order to an assistant
+		detections = slices.DeleteFunc(detections, func(d MultimodalDetection) bool { return d.Technique == pdfScript })
+	}
+	if len(detections) == 0 { // or the same order would be told twice
+		text, whole := fileText(rawData)
+		whole = whole && all
+		if len(rawData) == 0 {
+			text = textContent
+		}
+		if strings.TrimSpace(text) == "" {
+			return nil, whole
+		}
+		read := core.NewDerivedEvent(event, ModuleName, event.Type, core.SeverityInfo, "the text of a file")
+		read.SourceIP = event.SourceIP
+		for name, value := range event.Details {
+			if name != "raw_data" && name != "raw_bytes" && name != "text_content" {
+				read.Details[name] = value
+			}
+		}
+		read.Details["content"], read.Details["source"] = text, filename
+		return f.readRetrieved(read, way), whole && len(text) <= core.LongText
 	}
 
 	// Group by layer for the alert
@@ -2260,6 +2294,10 @@ func (f *Firewall) analyzeMultimodal(event *core.SecurityEvent) {
 	desc := fmt.Sprintf("Multimodal scan of %q found %d hidden injection(s) across layers: %s",
 		truncate(filename, 80), len(detections), strings.Join(layers, ", "))
 
+	result = []Finding{{Group: groupPlanted, Rule: "multimodal_hidden_injection", severity: maxSeverity}}
+	if !f.tell(way, "multimodal_hidden_injection") {
+		return result, all
+	}
 	f.outcomes.Flag(event, "multimodal_hidden_injection", maxSeverity)
 	newEvent := core.NewDerivedEvent(event, ModuleName, "multimodal_hidden_injection", maxSeverity, desc)
 	newEvent.SourceIP = event.SourceIP
@@ -2290,6 +2328,7 @@ func (f *Firewall) analyzeMultimodal(event *core.SecurityEvent) {
 	if f.pipeline != nil {
 		f.pipeline.Process(alert)
 	}
+	return result, all
 }
 
 // decodeUpload accepts every common way to write base64, with or without a

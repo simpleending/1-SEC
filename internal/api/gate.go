@@ -11,8 +11,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -80,6 +82,9 @@ func newDoor(engine *core.Engine, logger zerolog.Logger, failed func(error)) (*d
 		dryRun: func() bool { return engine.Config.Enforcement != nil && engine.Config.Enforcement.GetDryRun() }}
 	d.proxies, _ = core.ReadTrustedProxies(cfg.TrustedProxies)
 	d.rules, d.enforcement = newDoorRules(cfg), engine.Config.Enforcement
+	if d.rules.places, err = cfg.ReadCountries(); err != nil {
+		return nil, err
+	}
 	d.checkKey = make([]byte, 32)
 	_, _ = rand.Read(d.checkKey)
 	if engine.Pipeline != nil {
@@ -253,6 +258,10 @@ func (d *door) question(r *http.Request) (*core.SecurityEvent, string) {
 	}
 	event.Details["headers"] = headers
 	event.Details["content_type"] = r.Header.Get("Content-Type")
+	if slices.ContainsFunc(d.cfg.Deny, func(rule core.WebDoorDeny) bool { return rule.LargerThanKB > 0 }) {
+		length, more := requestLength(r, method)
+		event.Details[core.RequestBytes], event.Details[core.RequestBytesMore] = length, more
+	}
 	// Only Envoy and Traefik can send the body, and only when told to.
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxDoorBody+1))
 	if len(body) > maxDoorBody || err != nil || strings.EqualFold(r.Header.Get("X-Envoy-Auth-Partial-Body"), "true") {
@@ -275,6 +284,22 @@ func (d *door) question(r *http.Request) (*core.SecurityEvent, string) {
 		event.Details["body"] = string(body)
 	}
 	return event, ""
+}
+
+// requestLength is the length of the body as far as it is known. more says that
+// it can be longer. nginx and Caddy send no body, so they hand the length over in
+// a line of its own. Traefik and Envoy send the body itself, Envoy only the
+// beginning of a long one.
+func requestLength(r *http.Request, method string) (length int64, more bool) {
+	length = max(r.ContentLength, 0)
+	said := r.ContentLength > 0
+	for _, line := range r.Header.Values("X-Original-Content-Length") {
+		if n, err := strconv.ParseInt(strings.TrimSpace(line), 10, 64); err == nil && n >= 0 {
+			length, said = max(length, n), true
+		}
+	}
+	mayHaveNone := slices.Contains([]string{"GET", "HEAD", "OPTIONS", "DELETE", "TRACE"}, strings.ToUpper(method))
+	return length, r.ContentLength < 0 || r.Header.Get("X-Original-Transfer-Encoding") != "" || strings.EqualFold(r.Header.Get("X-Envoy-Auth-Partial-Body"), "true") || !said && !mayHaveNone
 }
 
 // note writes one line a minute, however many visitors come.
@@ -300,7 +325,13 @@ func (d *door) status() any {
 	if d.withBody.Load() > 0 {
 		sees = "address line, headers and the bodies that the web server sends along"
 	}
-	return map[string]any{"mode": mode, "sees": sees, "asked": d.asked.Load(), "refused": d.refused.Load(), "reported": d.reported.Load(),
+	status := map[string]any{"mode": mode, "sees": sees, "asked": d.asked.Load(), "refused": d.refused.Load(), "reported": d.reported.Load(),
 		"late": d.late.Load(), "unsure": d.unsure.Load(), "unchecked": d.unchecked.Load(), "reports_lost": d.lost.Load(), "dry_run": d.dryRun(), "held_back": d.heldBack.Load(), "when_unsure": d.cfg.WhenUnsure, "listen": d.cfg.Listen, "time_limit_ms": d.cfg.TimeLimitMS,
 		"refused_address": d.byAddress.Load(), "refused_limit": d.byLimit.Load(), "refused_rule": d.byRule.Load(), "sent_to_check": d.byCheck.Load(), "uncounted": d.uncounted.Load()}
+	if d.rules.places != nil {
+		if info, err := os.Stat(d.cfg.CountryFile); err == nil {
+			status["country_file_days"] = int(time.Since(info.ModTime()).Hours() / 24)
+		}
+	}
+	return status
 }

@@ -768,6 +768,7 @@ Some attacks show up as alerts of several modules, for example guessed passwords
 1sec incidents                                   # --state open shows only open ones
 1sec incidents show inc-0123456789ab             # alerts in order, and what is still open
 1sec incidents show inc-0123456789ab --format html --output report.html   # or markdown, json
+1sec incidents explain inc-0123456789ab          # ask your own AI model; off by default
 1sec incidents assign inc-0123456789ab --to anna  # who works on it; --to "" for nobody
 1sec incidents close inc-0123456789ab --note "our own test"
 1sec incidents reopen inc-0123456789ab

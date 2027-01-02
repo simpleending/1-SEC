@@ -21,7 +21,12 @@ import (
 // cmdAlertsExplain asks the engine, because only the engine holds the key of a
 // cloud model.
 func cmdAlertsExplain(args []string) {
-	fs := flag.NewFlagSet("alerts-explain", flag.ExitOnError)
+	explainOne("alert", "/api/v1/alerts/", args)
+}
+
+// explainOne asks about one alert or one incident.
+func explainOne(kind, path string, args []string) {
+	fs := flag.NewFlagSet(kind+"s-explain", flag.ExitOnError)
 	configPath := fs.String("config", "configs/default.yaml", "Config file path")
 	host := fs.String("host", "", "API host override")
 	port := fs.Int("port", 0, "API port override")
@@ -32,12 +37,12 @@ func cmdAlertsExplain(args []string) {
 	profileFlag := fs.String("profile", "", "Named profile to use")
 	parseAnywhere(fs, args)
 	if fs.NArg() != 1 {
-		errorf("one alert ID required. Usage: 1sec alerts explain <alert-id> [--show-prompt] [--json]")
+		errorf("one %s ID required. Usage: 1sec %ss explain <%s-id> [--show-prompt] [--json]", kind, kind, kind)
 	}
 
 	*configPath = resolveProfile(*profileFlag, envConfig(*configPath))
 	base := apiBase(*configPath, envHost(*host), envPort(*port))
-	address := base + "/api/v1/alerts/" + url.PathEscape(fs.Arg(0)) + "/explain"
+	address := base + path + url.PathEscape(fs.Arg(0)) + "/explain"
 	out, body, err := askExplanation(address, resolveAPIKey(*apiKeyFlag, *configPath), *showPrompt, *timeout)
 	if err != nil {
 		errorf("%v", err)
@@ -108,9 +113,13 @@ func explainedBy(out aiengine.Explanation) string {
 
 func printExplanation(w io.Writer, out aiengine.Explanation) {
 	fmt.Fprintf(w, "%s\n%s\n\n", bold("AI opinion, not checked"), oneLine(out.Note))
-	fmt.Fprintf(w, "  %-10s %s\n", "Alert:", oneLine(out.AlertTitle))
-	fmt.Fprintf(w, "  %-10s %s, as 1-SEC rated it\n", "Severity:", oneLine(out.AlertSeverity))
-	fmt.Fprintf(w, "  %-10s %s\n", "Status:", oneLine(out.AlertStatus))
+	kind, title, severity, status := "Alert:", out.AlertTitle, out.AlertSeverity, out.AlertStatus
+	if i := out.Incident; i != nil {
+		kind, title, severity, status = "Incident:", i.Title, i.Severity, fmt.Sprintf("%s, %d alerts", i.State, i.Alerts)
+	}
+	fmt.Fprintf(w, "  %-10s %s\n", kind, oneLine(title))
+	fmt.Fprintf(w, "  %-10s %s, as 1-SEC rated it\n", "Severity:", oneLine(severity))
+	fmt.Fprintf(w, "  %-10s %s\n", "Status:", oneLine(status))
 	fmt.Fprintf(w, "  %-10s %s\n\n", "Model:", explainedBy(out))
 	verdict := map[string]string{"likely_real": "likely real", "likely_harmless": "likely harmless"}[out.Verdict]
 	if verdict == "" {
@@ -149,7 +158,11 @@ func printExplainEvidence(w io.Writer, out aiengine.Explanation) {
 		notes = append(notes, fmt.Sprintf("%d reason(s) of the model named evidence that does not exist, or none. They are left out.", out.Dropped))
 	}
 	if out.LeftOut > 0 {
-		notes = append(notes, fmt.Sprintf("%d more related alert(s) did not fit.", out.LeftOut))
+		more := "%d more related alert(s) did not fit."
+		if out.Incident != nil {
+			more = "%d more alert(s) of this incident did not fit, so the model does not know them."
+		}
+		notes = append(notes, fmt.Sprintf(more, out.LeftOut))
 	}
 	if out.Request != "" && out.Orders > 0 {
 		notes = append(notes, fmt.Sprintf("%d text(s) read like an order to an AI and are left out.", out.Orders))
@@ -174,7 +187,11 @@ func printExplainPrompt(w io.Writer, out aiengine.Explanation) {
 		}
 	}
 	if out.Cloud {
-		fmt.Fprintf(w, "\nBefore it, 1-SEC asks the provider about the key and the model. That holds nothing about the alert.\n")
+		about := "alert"
+		if out.Incident != nil {
+			about = "incident"
+		}
+		fmt.Fprintf(w, "\nBefore it, 1-SEC asks the provider about the key and the model. That holds nothing about the %s.\n", about)
 	}
 	// JSON has no raw control characters, and the evidence lost the invisible ones.
 	fmt.Fprintf(w, "\nThe exact body of the request:\n%s\n", out.Request)

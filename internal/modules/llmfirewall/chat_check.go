@@ -55,6 +55,13 @@ type CheckMessage struct {
 	Fixed bool `json:"-"`
 }
 
+// CheckFile is one picture or document.
+type CheckFile struct {
+	Name, Type string
+	Data       []byte
+	Earlier    bool // it came with a message before the last one
+}
+
 // CheckRequest asks about the next step of one conversation. The names come
 // from the application, which holds a write key and is trusted to know them.
 type CheckRequest struct {
@@ -77,6 +84,10 @@ type CheckRequest struct {
 	KeyName string `json:"key_name,omitempty"` // a name, never the key
 
 	IfUnchecked string `json:"if_unchecked,omitempty"` // allow or block, in place of the setting
+
+	// Files are pictures and documents of a prompt that arrived with it.
+	Files     []CheckFile `json:"-"`
+	FilesLeft int         `json:"-"` // that are only named by an address, or too many
 
 	Caller string `json:"-"` // the key that asks, as a hash
 	// OpenRoles means that the person who chats can choose the roles, so own
@@ -114,12 +125,17 @@ type CheckReply struct {
 	// Held is for an answer that grows: how many letters at the end of each text
 	// may still change.
 	Held []int `json:"-"`
+
+	found [][]core.SensitiveMatch // in each message, for a second rewrite
+	cuts  [][]edit
+
+	withoutModel bool // the connected model should have been asked and gave no answer
 }
 
 // Failed is true when there is no result at all, only the caller's own choice.
 // What was found before the time was over can be reason enough to block.
 func (r CheckReply) Failed() bool {
-	return !r.Complete && r.Unchecked != uncheckedLong && r.Unchecked != uncheckedMany && !(r.Verdict == "block" && len(r.Reasons) > 0)
+	return !r.Complete && r.Unchecked != uncheckedLong && r.Unchecked != uncheckedMany && r.Unchecked != uncheckedModel && !(r.Verdict == "block" && len(r.Reasons) > 0)
 }
 
 // chatChecks is the state of the checks.
@@ -129,6 +145,7 @@ type chatChecks struct {
 	earlier *lru.Cache[[sha256.Size]byte, earlierText]
 	where   *lru.Cache[[sha256.Size]byte, []core.SensitiveMatch] // places only, never values
 	own     *lru.Cache[[sha256.Size]byte, ownResult]
+	files   *lru.Cache[[sha256.Size]byte, bool] // files without a find, and whether they were read to their end
 	values  *placeholders
 	logged  *core.ManyWatch
 	growing growingAnswers
@@ -136,7 +153,8 @@ type chatChecks struct {
 	used                          atomic.Bool
 	masked, restored, notKept     atomic.Uint64
 	answeredQuestions, unanswered atomic.Uint64
-	skipped                       atomic.Uint64
+	skipped, noAnswer             atomic.Uint64
+	filesRead, filesLeft          atomic.Uint64
 	allowed, warned, blocked      atomic.Uint64
 	busy, late, failed, partly    atomic.Uint64
 	slowest                       atomic.Int64 // microseconds
@@ -147,7 +165,8 @@ func newChatChecks() *chatChecks {
 	earlier, _ := lru.New[[sha256.Size]byte, earlierText](8192)
 	where, _ := lru.New[[sha256.Size]byte, []core.SensitiveMatch](8192)
 	own, _ := lru.New[[sha256.Size]byte, ownResult](8192)
-	return &chatChecks{queue: newCheckQueue(), told: told, earlier: earlier, where: where, own: own, values: newPlaceholders(),
+	files, _ := lru.New[[sha256.Size]byte, bool](8192)
+	return &chatChecks{queue: newCheckQueue(), told: told, earlier: earlier, where: where, own: own, files: files, values: newPlaceholders(),
 		logged: core.NewManyWatch(1, time.Hour, false), growing: growingAnswers{quiet: answerQuiet}}
 }
 
@@ -287,7 +306,7 @@ func (f *Firewall) Check(ctx context.Context, r CheckRequest) (reply CheckReply,
 	if err := r.prepare(); err != nil {
 		return CheckReply{}, err
 	}
-	began := time.Now()
+	began, caller := time.Now(), ctx
 	ctx, cancel := context.WithTimeout(ctx, f.chat.check.timeLimit)
 	defer cancel()
 	c := f.checks
@@ -339,8 +358,12 @@ func (f *Firewall) Check(ctx context.Context, r CheckRequest) (reply CheckReply,
 			break
 		}
 	}
-	if reply.Failed() && !slices.ContainsFunc(reply.Reasons, func(found Finding) bool { return f.actionOn(found) == actionBlock }) {
+	refused := slices.ContainsFunc(reply.Reasons, func(found Finding) bool { return f.actionOn(found) == actionBlock })
+	if reply.Failed() && !refused {
 		return f.unchecked(r, reply.Unchecked), nil
+	}
+	if !refused {
+		f.askBeforeReply(caller, r, &reply)
 	}
 	reply.Reasons = append(reply.Reasons, limits...)
 	return f.decide(r, reply), nil
@@ -362,6 +385,9 @@ func (r CheckRequest) size() (bytes int) {
 	for _, m := range r.Messages {
 		bytes += len(m.Text)
 	}
+	for _, file := range r.Files {
+		bytes += len(file.Data)
+	}
 	return bytes
 }
 
@@ -376,7 +402,7 @@ func (r *CheckRequest) prepare() error {
 	if r.Target != "" && !slices.Contains(answerTargets, r.Target) {
 		return fmt.Errorf("%w: target must be one of %s", errCheck, strings.Join(answerTargets, ", "))
 	}
-	if (r.Text == "") == (len(r.Messages) == 0) {
+	if (r.Text == "") == (len(r.Messages) == 0) && (r.Text != "" || len(r.Files)+r.FilesLeft == 0) {
 		return fmt.Errorf("%w: send either text or messages", errCheck)
 	}
 	if r.Text != "" {
@@ -537,15 +563,25 @@ func (f *Firewall) check(ctx context.Context, r CheckRequest, sofar *foundSoFar)
 			add(i, f.readPrompt(event, w))
 		}
 	}
+	for _, file := range r.Files {
+		findings, whole := f.readCheckFile(r, file, way)
+		reply.Reasons = append(reply.Reasons, findings...)
+		sofar.add(findings...)
+		if !whole {
+			reply.Complete, reply.Unchecked = false, uncheckedLong
+		}
+	}
+	f.checks.filesLeft.Add(uint64(r.FilesLeft))
 	f.tellSensitivePrompt(r.event("llm_input", "", ""), inPrompt)
 	if ctx.Err() != nil {
 		return CheckReply{Unchecked: uncheckedTime, Reasons: reply.Reasons}
 	}
 	reply.Texts, reply.Restorable, reply.Held = f.rewrite(r, found, cuts)
+	reply.found, reply.cuts = found, cuts
 	if r.Direction == "answer" {
 		f.askWhenComplete(r.event(kind, "", ""), longest, sources)
 	} else {
-		f.askQuestions(r.event(kind, "", ""), longest)
+		f.askQuestions(r.event(kind, "", ""), longest, true)
 	}
 	return reply
 }
@@ -588,7 +624,8 @@ func (f *Firewall) decide(r CheckRequest, reply CheckReply) CheckReply {
 	reply.Reasons = kept
 	if !reply.Complete {
 		c.partly.Add(1)
-		if f.onFailure(r) == "block" {
+		unread := reply.Unchecked != uncheckedModel && f.onFailure(r) == "block"
+		if unread || reply.withoutModel && f.withoutModel(r) == "block" {
 			reply.Verdict = "block"
 		}
 	}
@@ -617,6 +654,14 @@ func (f *Firewall) onFailure(r CheckRequest) string {
 		return r.IfUnchecked
 	}
 	return f.chat.check.ifUnchecked
+}
+
+// withoutModel is the choice for a text that the connected model did not read.
+func (f *Firewall) withoutModel(r CheckRequest) string {
+	if r.IfUnchecked == "" && f.chat.questions.ifNoAnswer != "" {
+		return f.chat.questions.ifNoAnswer
+	}
+	return f.onFailure(r)
 }
 
 // unchecked is the reply when there is no result: the caller's choice decides.
@@ -652,6 +697,7 @@ func (f *Firewall) CheckStatus() map[string]any {
 		"allowed": c.allowed.Load(), "warned": c.warned.Load(), "blocked": c.blocked.Load(),
 		"prompts_masked": c.masked.Load(), "answers_changed": c.restored.Load(), "values_not_kept": c.notKept.Load(),
 		"model_answers": c.answeredQuestions.Load(), "model_without_answer": c.unanswered.Load(), "model_questions_skipped": c.skipped.Load(),
+		"replies_without_model": c.noAnswer.Load(), "files_read": c.filesRead.Load(), "files_not_read": c.filesLeft.Load(),
 		"partly_checked": c.partly.Load(), "no_result_busy": c.busy.Load(), "no_result_time_limit": c.late.Load(),
 		"no_result_error": c.failed.Load(), "slowest_ms": float64(c.slowest.Load()) / 1000,
 	}
@@ -659,4 +705,26 @@ func (f *Firewall) CheckStatus() map[string]any {
 		status["usage"] = f.usage.status()
 	}
 	return status
+}
+
+// readCheckFile looks for orders to the assistant in a file. Every turn of a chat
+// sends its files again, so one without a find is read once.
+func (f *Firewall) readCheckFile(r CheckRequest, file CheckFile, way func(string) reading) (findings []Finding, whole bool) {
+	sum := sha256.Sum256(file.Data)
+	if whole, known := f.checks.files.Get(sum); known {
+		return nil, whole
+	}
+	w := way("file\x00" + string(sum[:]))
+	if w.over() {
+		return nil, false
+	}
+	findings, whole = f.readFile(r.event("document_upload", "filename", file.Name), file.Data, "", file.Type, file.Name, false, w)
+	f.checks.filesRead.Add(1)
+	if len(findings) == 0 {
+		f.checks.files.Add(sum, whole)
+	}
+	for i := range findings {
+		findings[i].Earlier = file.Earlier
+	}
+	return findings, whole
 }

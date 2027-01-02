@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -13,7 +14,7 @@ import (
 	"github.com/1sec-project/1sec/internal/core"
 )
 
-// An alert is explained only when a person asks for it, by the one model that
+// An alert or an incident is explained only when a person asks for it, by the one model that
 // this person connected. The answer is shown and nothing else: no code path
 // leads from it to an alert, a block or a command.
 
@@ -68,10 +69,11 @@ type Explanation struct {
 	Reason        string            `json:"reason,omitempty"` // a fixed code, if there is no answer
 	Message       string            `json:"message,omitempty"`
 	Note          string            `json:"note,omitempty"`
-	AlertID       string            `json:"alert_id"`
-	AlertTitle    string            `json:"alert_title"`
-	AlertSeverity string            `json:"alert_severity"`
-	AlertStatus   string            `json:"alert_status"`
+	AlertID       string            `json:"alert_id,omitempty"`
+	AlertTitle    string            `json:"alert_title,omitempty"`
+	AlertSeverity string            `json:"alert_severity,omitempty"`
+	AlertStatus   string            `json:"alert_status,omitempty"`
+	Incident      *ExplainedCase    `json:"incident,omitempty"` // in place of the alert
 	Connection    string            `json:"connection,omitempty"`
 	Model         string            `json:"model,omitempty"`
 	Cloud         bool              `json:"cloud"`
@@ -88,6 +90,15 @@ type Explanation struct {
 	Destination string            `json:"destination,omitempty"` // only with ShowPrompt
 	Request     string            `json:"request,omitempty"`     // the exact bytes
 	Names       map[string]string `json:"placeholders,omitempty"`
+}
+
+// ExplainedCase names the incident that was explained.
+type ExplainedCase struct {
+	ID       string `json:"id"`
+	Title    string `json:"title"`
+	Severity string `json:"severity"`
+	State    string `json:"state"`
+	Alerts   int    `json:"alerts"`
 }
 
 type ExplainedReason struct {
@@ -115,6 +126,7 @@ type AlertExplainer struct {
 	perHour                   int
 	wait                      time.Duration
 	secrets                   []string
+	key                       *providerKeyFile // or the credential of the service
 	now                       func() time.Time
 	life                      context.Context // ends with the engine
 	body                      func(task modelTask, data []byte) []byte
@@ -174,6 +186,12 @@ func newAlertExplainer(settings map[string]any, secrets []string, b exposureBind
 				return nil, errors.New("timeout_seconds must be a whole number from 10 to 600")
 			}
 			x.wait = time.Duration(seconds) * time.Second
+		case "key_file":
+			path, ok := value.(string)
+			if !ok || !filepath.IsAbs(path) || filepath.Clean(path) != path {
+				return nil, errKeyFilePath
+			}
+			x.key = &providerKeyFile{path: path}
 		case "openrouter", "direct", "llama_cpp", "ollama", "lm_studio", "mlx_lm":
 			connection[name] = value
 		default:
@@ -182,6 +200,9 @@ func newAlertExplainer(settings map[string]any, secrets []string, b exposureBind
 	}
 	if len(connection) > 1 {
 		return nil, errExplainRoute
+	}
+	if x.key != nil && connection["openrouter"] == nil && connection["direct"] == nil {
+		return nil, errKeyFileRoute
 	}
 	var err error
 	switch {
@@ -241,7 +262,12 @@ func (x *AlertExplainer) useOpenRouter(settings map[string]any, b exposureBindin
 	if b.routerSource == nil {
 		return nil
 	}
-	source := separateExposureKey(b.routerSource(alertExplainPurpose, false), b.routerSource(DirectAdvisoryTriage, false),
+	own := b.routerSource(alertExplainPurpose, false)
+	if x.key != nil {
+		x.key.valid = openRouterKeyShape.Match
+		own = x.key.read
+	}
+	source := separateExposureKey(own, b.routerSource(DirectAdvisoryTriage, false),
 		b.routerSource(DirectAdvisoryDeep, false), b.routerSource(exposurePurpose, false), b.routerSource(messageReviewPurpose, false),
 		b.legacyRouter())
 	if source == nil {
@@ -275,9 +301,13 @@ func (x *AlertExplainer) useDirect(settings any, b exposureBindings) error {
 	if b.directSource == nil {
 		return nil
 	}
-	source := separateExposureKey(b.directSource(alertExplainPurpose, profile, false), b.directSource(DirectAdvisoryTriage, profile, false),
+	own, reserve := b.directSource(alertExplainPurpose, profile, false), b.reserve(*route)
+	if x.key != nil {
+		x.key.valid = profile.acceptKey
+		own, reserve = x.key.read, attemptsIn(b.dataDir, *route)
+	}
+	source := separateExposureKey(own, b.directSource(DirectAdvisoryTriage, profile, false),
 		b.directSource(DirectAdvisoryDeep, profile, false), b.directSource(exposurePurpose, profile, false))
-	reserve := b.reserve(*route)
 	if source == nil || reserve == nil {
 		return nil
 	}
@@ -308,8 +338,20 @@ func (x *AlertExplainer) Wait() time.Duration {
 // and returns what would be sent, also before the person has agreed to share.
 func (x *AlertExplainer) Explain(ctx context.Context, pipeline *core.AlertPipeline, alert *core.Alert, showPrompt bool) Explanation {
 	out := Explanation{AlertID: alert.ID, AlertTitle: readable(alert.Title, 300),
-		AlertSeverity: alert.Severity.String(), AlertStatus: alert.Status.String(),
-		Connection: x.route, Model: x.model, Cloud: x.cloud}
+		AlertSeverity: alert.Severity.String(), AlertStatus: alert.Status.String(), Note: ExplainNote}
+	return x.explain(ctx, out, explainTask, showPrompt, func(hidden *placeholders) evidencePack {
+		chain, earlier := pipeline.RelatedAlerts(alert, explainLookBack)
+		return packEvidence(alert, chain, earlier, x.secrets, hidden)
+	})
+}
+
+// explain asks task about what collect finds. The note of out goes with an answer.
+func (x *AlertExplainer) explain(ctx context.Context, out Explanation, task modelTask, showPrompt bool, collect func(*placeholders) evidencePack) Explanation {
+	note, about := out.Note, "alert"
+	if out.Incident != nil {
+		about = "incident"
+	}
+	out.Note, out.Connection, out.Model, out.Cloud = "", x.route, x.model, x.cloud
 	fail := func(reason string) Explanation {
 		out.Reason, out.Message = reason, explainMessage(reason, x)
 		return out
@@ -328,10 +370,9 @@ func (x *AlertExplainer) Explain(ctx context.Context, pipeline *core.AlertPipeli
 	if x.cloud {
 		hidden = newPlaceholders()
 	}
-	chain, earlier := pipeline.RelatedAlerts(alert, explainLookBack)
-	pack := packEvidence(alert, chain, earlier, x.secrets, hidden)
+	pack := collect(hidden)
 	out.Evidence, out.LeftOut, out.Orders = pack.lines, pack.leftOut, pack.orders
-	request := x.body(explainTask, pack.data)
+	request := x.body(task, pack.data)
 	if len(pack.data) == 0 || request == nil {
 		return fail("request_not_prepared")
 	}
@@ -344,7 +385,7 @@ func (x *AlertExplainer) Explain(ctx context.Context, pipeline *core.AlertPipeli
 	}
 
 	var answer explainedAnswer
-	reason := x.question(ctx, explainTask, pack.data, func(content string) string {
+	reason := x.question(ctx, task, pack.data, func(content string) string {
 		var ok bool
 		if answer, ok = readExplanation(content, len(pack.lines), func(s string, most int) string {
 			return plainAnswer(s, most, hidden, pack.people)
@@ -367,7 +408,7 @@ func (x *AlertExplainer) Explain(ctx context.Context, pipeline *core.AlertPipeli
 		return fail("no_reason_with_evidence")
 	}
 	x.counts.Answered++
-	out.Note = ExplainNote
+	out.Note = note
 	out.Usable, out.Verdict, out.Summary, out.Reasons, out.NextSteps = true, answer.verdict, answer.summary, answer.reasons, answer.steps
 	if pack.orders > 0 {
 		out.Remarks = append(out.Remarks, fmt.Sprintf("%d text(s) in the evidence read like an order to an AI or like a claim that all is well. The model did not get them. Look at them yourself: somebody may want to hide something.", pack.orders))
@@ -376,8 +417,12 @@ func (x *AlertExplainer) Explain(ctx context.Context, pipeline *core.AlertPipeli
 			out.Remarks = append(out.Remarks, `The model answered "likely harmless". With such texts in the evidence, 1-SEC does not pass that on.`)
 		}
 	}
+	if out.Verdict == "likely_harmless" && out.Incident != nil && pack.leftOut > 0 {
+		out.Verdict = "not_enough_data"
+		out.Remarks = append(out.Remarks, `The model answered "likely harmless" without seeing all alerts of this incident. 1-SEC does not pass that on.`)
+	}
 	if out.Verdict == "likely_harmless" {
-		out.Remarks = append(out.Remarks, "An attacker can write things into logs that make an attack look ordinary. Check the evidence yourself before you close this alert.")
+		out.Remarks = append(out.Remarks, "An attacker can write things into logs that make an attack look ordinary. Check the evidence yourself before you close this "+about+".")
 	}
 	return out
 }
@@ -402,6 +447,11 @@ func (x *AlertExplainer) allowed() string {
 		return "sharing_not_confirmed"
 	case x.ask == nil:
 		return "credential_unavailable"
+	}
+	if x.key != nil {
+		if problem := x.key.problem(); problem != "" {
+			return problem
+		}
 	}
 	return x.begin()
 }
@@ -444,7 +494,13 @@ func explainMessage(reason string, x *AlertExplainer) string {
 		}
 		return "Nothing was sent. Set " + where + "." + kind + ": true if you agree that the details of an alert and your questions go to this model, then restart 1-SEC. --show-prompt shows what would be sent."
 	case "credential_unavailable":
-		return "There is no key for this connection. Cloud keys work only when 1-SEC runs as its systemd service on Linux, with a key of their own for this purpose."
+		return "There is no key for this connection. Put it alone into a file that only 1-SEC and administrators can read, and name that file in " + where + ".key_file. On Linux, the systemd service can also get it as a credential. See docs/local-advisory.md."
+	case "key_file_open_to_others":
+		return "Nothing was sent. Other accounts can read or change the key file " + x.key.path + ", or it belongs to another account. Close it as docs/local-advisory.md shows. If others could read it, make a new key."
+	case "key_file_not_read":
+		return "Nothing was sent. The key file " + x.key.path + " cannot be read. It must be a regular file, no link, with only the key in it, and 1-SEC needs the right to read it."
+	case "key_file_holds_no_key":
+		return "Nothing was sent. The text in " + x.key.path + " does not look like a key of this provider. The file must hold the key and nothing else."
 	case "credential_assigned_to_other_purpose":
 		return "This key is already used for another purpose. Make a separate key for explaining alerts."
 	case "hourly_limit":

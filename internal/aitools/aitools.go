@@ -169,7 +169,7 @@ func Scan(env Env) *Report {
 }
 
 func (r *Report) read(s source, env Env, inside string) {
-	data, err := readFile(s.path, inside)
+	data, err := readFile(s.path, inside, maxFile)
 	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errNotAFile) && inside == "" {
 		return
 	}
@@ -282,7 +282,7 @@ func expand(path, inside string) []string {
 }
 
 // readFile reads an ordinary file. With a folder, it belongs to other people.
-func readFile(path, inside string) ([]byte, error) {
+func readFile(path, inside string, most int) ([]byte, error) {
 	var f *os.File
 	var err error
 	if inside != "" {
@@ -303,9 +303,12 @@ func readFile(path, inside string) ([]byte, error) {
 	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
 		return nil, errNotAFile
 	}
-	data, err := io.ReadAll(io.LimitReader(f, maxFile+1))
-	if err == nil && len(data) > maxFile {
-		return nil, fmt.Errorf("larger than %d MB", maxFile>>20)
+	data, err := io.ReadAll(io.LimitReader(f, int64(most)+1))
+	if err == nil && len(data) > most {
+		if most < 1<<20 {
+			return nil, fmt.Errorf("larger than %d KB", most>>10)
+		}
+		return nil, fmt.Errorf("larger than %d MB", most>>20)
 	}
 	return data, err
 }

@@ -192,9 +192,35 @@ func TestMCPGatewayCommand(t *testing.T) {
 		{}, {"--name", "a b", "--", "x"}, {"--name", "../x", "--", "x"}, {"--name", "x"}, {"--name", "x", "--changes", "--", "x"}, {"--name", "x", "--allow-tool", "", "--", "x"},
 		{"--name", "x", "--no-engine", "--when-unreachable", "refuse", "--", "x"}, {"--name", "x", "--watch", "--when-unreachable", "refuse", "--", "x"},
 		{"--name", "x", "--no-engine", "--planted-orders", "hide", "--", "x"}, {"--name", "x", "--no-engine", "--watch", "--private-data", "hide", "--", "x"},
+		{"--name", "x", "--url", "http://mcp.example.com/mcp"}, {"--name", "x", "--url", "https://mcp.example.com/mcp", "--", "x"}, {"--name", "x", "--changes", "--url", "https://mcp.example.com/mcp"},
+		{"--name", "x", "--token-env", "HOME", "--", "x"}, {"--name", "x", "--url", "https://mcp.example.com/mcp", "--token-env", "ONESEC_NOT_SET"},
 	} {
 		if _, problems, code := agentCommand(t, "", append([]string{"mcp-gateway"}, args...)...); code == 0 || problems == "" {
 			t.Errorf("%q is accepted", args)
+		}
+	}
+}
+
+func TestRemoteHeaders(t *testing.T) {
+	get := func(name string) string {
+		return map[string]string{"TOKEN": " abc\n", "TEAM": "blue", "ONESEC_API_KEY": "own", "BAD": "a\nb"}[name]
+	}
+	const address = "https://mcp.example.com/mcp"
+	headers, err := remoteHeaders(address, "TOKEN", []string{"x-team=TEAM"}, get)
+	if err != nil || headers.Get("Authorization") != "Bearer abc" || headers.Get("X-Team") != "blue" || len(headers) != 2 {
+		t.Errorf("%v %v", headers, err)
+	}
+	for _, c := range []struct {
+		token  string
+		others []string
+	}{
+		{"ONESEC_API_KEY", nil}, {"BAD", nil}, {"MISSING", nil}, {"TOKEN", []string{"Authorization=TEAM"}}, {"", []string{"X-Team"}}, {"", []string{"Mcp-Session-Id=TEAM"}},
+		{"", []string{"host=TEAM"}}, {"", []string{"X Team=TEAM"}}, {"", []string{"X-Team=TEAM", "x-team=TEAM"}},
+	} {
+		if _, err := remoteHeaders(address, c.token, c.others, get); err == nil {
+			t.Errorf("%v is accepted", c)
+		} else if strings.Contains(err.Error(), "abc") || strings.Contains(err.Error(), "own") {
+			t.Errorf("the value is shown: %v", err)
 		}
 	}
 }

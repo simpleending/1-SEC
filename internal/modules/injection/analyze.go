@@ -135,7 +135,9 @@ type Detection struct {
 	Source      string        `json:"source"`
 }
 
-func (s *Shield) analyzeEvent(event *core.SecurityEvent) {
+// analyzeEvent looks for attacks in the texts of a request. outside is what the
+// form holds beside the files that already have an alert, or nil.
+func (s *Shield) analyzeEvent(event *core.SecurityEvent, outside *string) {
 	var found []finding
 	fieldsToScan, state := s.inspect(event, func(f finding) { found = append(found, f) })
 	s.RecordInput(state)
@@ -151,6 +153,9 @@ func (s *Shield) analyzeEvent(event *core.SecurityEvent) {
 	}
 	for _, f := range found {
 		fieldName, value, detections := f.field, fieldsToScan[f.field], f.hits
+		if fieldName == "body" && outside != nil && len(s.AnalyzeInput(*outside, "body")) == 0 {
+			continue // it stands in the file that was just reported
+		}
 		// The summary of a request repeats its address. Only what is new there counts.
 		if fieldName == "summary" && !slices.ContainsFunc(detections, func(d Detection) bool {
 			for _, other := range found {
@@ -211,14 +216,22 @@ func (s *Shield) analyzeEvent(event *core.SecurityEvent) {
 			}
 		}
 
+		rawCategories := slices.Sorted(maps.Keys(categories))
+		tell, last := s.scans.tell(event, maxSeverity.String()+" "+strings.Join(rawCategories, " "), fieldName+"\n"+value)
+		if !tell {
+			continue
+		}
+		known := ""
+		if categories["path"] && core.GatewayDetour(fieldsToScan[fieldName]) {
+			known = " " + core.GatewayDetourText
+		}
 		alert := core.NewAlert(newEvent,
 			fmt.Sprintf("Injection Attack Detected: %s", strings.Join(catList, ", ")),
 			fmt.Sprintf("Detected %d injection pattern(s) in field %q from IP %s. Categories: %s. Highest severity: %s.",
-				len(detections), fieldName, event.SourceIP, strings.Join(catList, ", "), maxSeverity.String())+doorAnswer(event),
+				len(detections), fieldName, event.SourceIP, strings.Join(catList, ", "), maxSeverity.String())+known+doorAnswer(event),
 		)
-		rawCategories := make([]string, 0, len(categories))
-		for category := range categories {
-			rawCategories = append(rawCategories, category)
+		if last {
+			alert.Description += moreAttacksText
 		}
 		alert.Mitigations = getInjectionMitigations(rawCategories)
 
@@ -1064,9 +1077,9 @@ func truncate(s string, maxLen int) string {
 // analyzeFileUpload inspects file upload events for binary structure anomalies
 // using the FileSentinel. This catches polyglot files, embedded executables,
 // shellcode, and malformed headers that regex patterns can't detect.
-func (s *Shield) analyzeFileUpload(event *core.SecurityEvent) {
+func (s *Shield) analyzeFileUpload(event *core.SecurityEvent) (reported bool) {
 	if len(event.RawData) == 0 {
-		return
+		return false
 	}
 
 	filename := ""
@@ -1090,7 +1103,9 @@ func (s *Shield) analyzeFileUpload(event *core.SecurityEvent) {
 
 	if findings := s.fileSentinel.Analyze(event.RawData, ext, contentType); len(findings) > 0 {
 		s.reportFile(event, ext, findings)
+		return true
 	}
+	return false
 }
 
 func (s *Shield) reportFile(event *core.SecurityEvent, ext string, findings []FileFinding) {
@@ -1132,7 +1147,7 @@ func (s *Shield) reportFile(event *core.SecurityEvent, ext string, findings []Fi
 	alert := core.NewAlert(newEvent,
 		"Malicious File Upload Detected",
 		fmt.Sprintf("File sentinel detected %d anomalies in a %d-byte upload from IP %s: %s",
-			len(findings), len(event.RawData), event.SourceIP, strings.Join(findingCodes, ", ")),
+			len(findings), len(event.RawData), event.SourceIP, strings.Join(findingCodes, ", "))+doorAnswer(event),
 	)
 	alert.Mitigations = []string{
 		"Block the file upload and quarantine the file",

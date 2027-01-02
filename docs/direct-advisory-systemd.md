@@ -148,8 +148,9 @@ never borrows the other route's provider, key, model or attempt allowance.
 
 [`1sec alerts explain`](local-advisory.md#ask-a-model-what-an-alert-means) is a
 separate purpose that sends the details of one alert when a person asks for it.
-Names and addresses are replaced by placeholders first. Provision a key of its own
-with the credential name `1sec-direct-<provider>-alert_explain`, for example:
+Names and addresses are replaced by placeholders first. Without systemd, keep the key
+[in a file](local-advisory.md#keep-the-key-of-a-cloud-model-in-a-file). With it,
+provision a key of its own with the credential name `1sec-direct-<provider>-alert_explain`, for example:
 
 ```ini
 [Service]

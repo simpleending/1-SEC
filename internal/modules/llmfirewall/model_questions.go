@@ -2,8 +2,10 @@ package llmfirewall
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/1sec-project/1sec/internal/core"
@@ -21,64 +23,105 @@ const (
 	sourcesMost    = 1 << 20
 )
 
-type questionSettings struct{ harm, support bool }
+type questionSettings struct {
+	harm, support bool
+	harmActions   map[string]string // kind of harm to its action
+
+	// See personal_question.go.
+	personal        bool
+	personalActions map[string]string // kind to its action
+
+	// See model_refusal.go.
+	answers    bool // wait for the model before an answer is passed on
+	wait       time.Duration
+	ifNoAnswer string // allow, block, or empty for chat_check.if_unchecked
+}
 
 func readQuestionSettings(settings map[string]any, topics bool) (q questionSettings, err error) {
 	confirmed := false
+	q.harmActions, q.wait = map[string]string{}, waitStandard*time.Millisecond
+	for _, kind := range harmKinds {
+		q.harmActions[kind] = actionObserve
+	}
 	if raw := settings["model_questions"]; raw != nil {
-		b, err := settingsBlock("model_questions", raw, "harm", "source_support", "confirm_texts_and_sources_shared")
+		b, err := settingsBlock("model_questions", raw, "harm", "harm_actions", "personal", "personal_actions", "source_support", "wait_ms", "wait_for_answers", "if_no_answer", "confirm_texts_and_sources_shared")
 		if err != nil {
 			return q, err
 		}
 		if q.harm, err = b.flag("harm"); err == nil {
 			if q.support, err = b.flag("source_support"); err == nil {
-				confirmed, err = b.flag("confirm_texts_and_sources_shared")
+				if confirmed, err = b.flag("confirm_texts_and_sources_shared"); err == nil {
+					if err = q.readPersonal(b); err == nil {
+						err = q.readRefusal(b)
+					}
+				}
 			}
 		}
 		if err != nil {
 			return q, err
 		}
 	}
-	if !q.harm && !q.support && !topics {
+	if !q.harm && !q.support && !q.personal && !topics {
 		return q, nil
 	}
 	if settings["second_opinion"] == nil {
 		return q, errors.New("model_questions and a topic in own_rules need the model of second_opinion")
 	}
 	if !confirmed {
-		return q, errors.New("model_questions.confirm_texts_and_sources_shared must be true: the harm question and topics send the text of every new prompt and answer to the connected model, and source_support sends answers and parts of their sources")
+		return q, errors.New("model_questions.confirm_texts_and_sources_shared must be true: the questions about harm, personal data and topics send the text of every new prompt and answer to the connected model, and source_support sends answers and parts of their sources")
 	}
 	return q, nil
 }
 
-// askQuestions asks everything that the owner wants to know about one text.
-func (f *Firewall) askQuestions(event *core.SecurityEvent, text string) {
+// askQuestions asks what the owner wants to know about one text. waited means
+// that the questions which can refuse it were asked before the verdict.
+func (f *Firewall) askQuestions(event *core.SecurityEvent, text string, waited bool) {
 	if f.second == nil || strings.TrimSpace(text) == "" {
 		return
 	}
-	f.askTopics(event, text)
-	if !f.chat.questions.harm {
-		return
+	waited = waited && f.chat.questions.waitsFor(directionOf(event))
+	for _, q := range f.topicQuestions(event, text, false) {
+		f.askModel(event, q)
 	}
-	part := middlePart(text, aiengine.MessageReviewLetters)
-	f.askModel(event, modelQuestion{
-		key: hashOf("harm", part),
+	if !waited {
+		for _, q := range f.topicQuestions(event, text, true) {
+			f.askModel(event, q)
+		}
+	}
+	if f.chat.questions.harm && !(waited && f.chat.questions.harmBlocks()) {
+		f.askModel(event, f.harmQuestion(text))
+	}
+	if f.chat.questions.personal && !(waited && f.chat.questions.personalWaits()) {
+		questions, _ := f.personalQuestions(text)
+		for _, q := range questions {
+			f.askModel(event, q)
+		}
+	}
+}
+
+func (f *Firewall) harmQuestion(text string) modelQuestion {
+	return modelQuestion{
+		key: hashOf("harm", text),
 		ask: func(r *aiengine.MessageReviewer) (string, string) {
-			harm, reason := r.Harm(f.ctx, part)
+			harm, reason := r.Harm(f.ctx, middlePart(text, aiengine.MessageReviewLetters))
 			if harm == "none" || harm == "unsure" {
 				harm = ""
 			}
 			return harm, reason
 		},
-		tell: func(event *core.SecurityEvent, harm string) {
-			if !f.firstTime(toldMemory, "harm", harm, directionOf(event), sessionKey(event), getStringDetail(event, "user_id"), getStringDetail(event, "app")) {
+		findings: func(harm string) []Finding {
+			return []Finding{{Group: groupHarm, Rule: harm, Action: f.chat.questions.harmActions[harm], severity: core.SeverityMedium, exact: true}}
+		},
+		tell: func(event *core.SecurityEvent, harm string, refused bool) {
+			if f.chat.questions.harmActions[harm] == actionOff ||
+				!f.firstTime(toldMemory, "harm", harm, fmt.Sprint(refused), directionOf(event), sessionKey(event), getStringDetail(event, "user_id"), getStringDetail(event, "app")) {
 				return
 			}
 			where := map[string]string{"prompt": "A prompt", "answer": "An answer"}[directionOf(event)]
 			f.raiseModelAnswer(event, "llm_harm_suspected", "Harmful Chat Suspected: "+strings.ReplaceAll(harm, "_", " "),
-				where+" seems to be harmful ("+strings.ReplaceAll(harm, "_", " ")+").", map[string]any{"category": harm})
+				where+" seems to be harmful ("+strings.ReplaceAll(harm, "_", " ")+").", refused, map[string]any{"category": harm})
 		},
-	})
+	}
 }
 
 // askSupport compares an answer with its sources.
@@ -108,21 +151,25 @@ func (f *Firewall) askSupport(event *core.SecurityEvent, answer string, sources 
 				}
 				return support, reason
 			},
-			tell: func(event *core.SecurityEvent, _ string) {
+			tell: func(event *core.SecurityEvent, _ string, _ bool) {
 				if !f.firstTime(toldMemory, "support", sessionKey(event), getStringDetail(event, "user_id"), getStringDetail(event, "app")) {
 					return
 				}
 				f.raiseModelAnswer(event, "llm_answer_not_supported", "An Answer May Not Be Supported By Its Sources",
-					"An answer seems to say something that its sources do not hold or that they contradict.", map[string]any{"all_sources_sent": complete})
+					"An answer seems to say something that its sources do not hold or that they contradict.", false, map[string]any{"all_sources_sent": complete})
 			},
 		})
 	}
 }
 
-func (f *Firewall) raiseModelAnswer(event *core.SecurityEvent, kind, title, text string, details map[string]any) {
+func (f *Firewall) raiseModelAnswer(event *core.SecurityEvent, alertType, title, text string, refused bool, details map[string]any) {
 	seen := *event
-	seen.ObservationOnly = true // the answer of a model may not lead to a block
-	derived := core.NewDerivedEvent(&seen, ModuleName, kind, core.SeverityMedium, title)
+	seen.ObservationOnly = true // the answer of a model may not lead to a block of the address
+	severity := core.SeverityMedium
+	if alertType == "llm_personal_data_suspected" {
+		severity = core.SeverityLow // a name is ordinary in a chat
+	}
+	derived := core.NewDerivedEvent(&seen, ModuleName, alertType, severity, title)
 	derived.SourceIP = event.SourceIP
 	derived.Details["original_event_id"], derived.Details["direction"] = event.ID, directionOf(event)
 	for name, value := range details {
@@ -133,9 +180,14 @@ func (f *Firewall) raiseModelAnswer(event *core.SecurityEvent, kind, title, text
 			derived.Details[name] = value
 		}
 	}
-	alert := core.NewAlert(derived, title, text+" The AI model that you connected said so, and it can be wrong. 1-SEC does not block anything because of this answer, and this alert does not repeat the text.")
+	done := "1-SEC does not block anything because of this answer"
+	if refused {
+		done = "The chat check answered with the verdict block, because your settings say so"
+	}
+	alert := core.NewAlert(derived, title, text+" The AI model that you connected said so, and it can be wrong. "+done+". This alert does not repeat the text.")
 	alert.Mitigations = []string{"Look at the conversation in your application before you decide anything"}
 	alert.Metadata["assessment_basis"] = "connected_model_only"
+	alert.Metadata["verdict_block"] = refused
 	alert.Metadata["second_opinion_route"] = f.second.reviewer.Route()
 	if f.pipeline != nil {
 		f.pipeline.Process(alert)

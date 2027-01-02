@@ -56,7 +56,7 @@ func (s *Server) handleIncidents(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"incidents": rows, "total": len(all), "status": x.Status()})
 }
 
-// handleIncidentByID returns one incident, closes or reopens it, or names who works on it.
+// handleIncidentByID returns one incident, closes or reopens it, names who works on it, or asks the connected AI model about it.
 func (s *Server) handleIncidentByID(w http.ResponseWriter, r *http.Request) {
 	x := s.incidents(w)
 	if x == nil {
@@ -73,6 +73,8 @@ func (s *Server) handleIncidentByID(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, i)
 	case (action == "close" || action == "reopen" || action == "assign") && r.Method == http.MethodPost:
 		s.changeIncident(w, r, x, id, action)
+	case action == "explain":
+		s.handleIncidentExplain(w, r, x, id)
 	case action == "" || action == "close" || action == "reopen" || action == "assign":
 		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
 	default:

@@ -260,7 +260,11 @@ func (c *Containment) handleAssistantChange(event *core.SecurityEvent) {
 		description = fmt.Sprintf("There is a new or changed hook for %s%s. A hook is a command that runs by itself while the assistant works. It starts the program %s.", assistant, place, cmp.Or(program, "of an unknown name"))
 	case aitools.SettingItem:
 		title, alertType = "Risky Setting Of An AI Assistant", "assistant_setting_risky"
-		description = fmt.Sprintf("A setting of %s is riskier than at the last check: %s%s.", assistant, setting, place)
+		what := "A setting"
+		if strings.HasPrefix(setting, "skill ") {
+			title, what = "Orders In A Skill Of An AI Assistant", "A skill"
+		}
+		description = fmt.Sprintf("%s of %s is riskier than at the last check: %s%s.", what, assistant, setting, place)
 	default:
 		return
 	}

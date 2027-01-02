@@ -173,14 +173,14 @@ func TestIncidentCommands(t *testing.T) {
 	cmdIncidents(rest)
 }
 
-// beforeOwnerCompletions removes what 1sec incidents assign added later.
+// beforeOwnerCompletions removes what 1sec incidents assign and explain added later.
 func beforeOwnerCompletions(t *testing.T, shell, out string) string {
 	t.Helper()
 	for _, words := range map[string][][2]string{
-		"bash":       {{"show close reopen assign", "show close reopen"}, {"--note --to ", "--note "}},
-		"zsh":        {{"show close reopen assign", "show close reopen"}, {" '--to:value:'", ""}},
-		"fish":       {{"show close reopen assign", "show close reopen"}, {"complete -c 1sec -n 'contains -- (__fish_nth_token 1) incidents' -l to -x\n", ""}},
-		"powershell": {{"'reopen', 'assign'", "'reopen'"}, {"'--note', '--to'", "'--note'"}},
+		"bash":       {{"show explain close reopen assign --show-prompt", "show close reopen assign"}, {"show close reopen assign", "show close reopen"}, {"--note --to ", "--note "}},
+		"zsh":        {{"show explain close reopen assign)' '--show-prompt'", "show close reopen assign)'"}, {"show close reopen assign", "show close reopen"}, {" '--to:value:'", ""}},
+		"fish":       {{"show explain close reopen assign", "show close reopen assign"}, {"complete -c 1sec -n 'contains -- (__fish_nth_token 1) incidents' -l show-prompt\n", ""}, {"show close reopen assign", "show close reopen"}, {"complete -c 1sec -n 'contains -- (__fish_nth_token 1) incidents' -l to -x\n", ""}},
+		"powershell": {{"'show', 'explain', 'close', 'reopen', 'assign', '--show-prompt'", "'show', 'close', 'reopen', 'assign'"}, {"'reopen', 'assign'", "'reopen'"}, {"'--note', '--to'", "'--note'"}},
 	}[shell] {
 		if strings.Count(out, words[0]) != 1 {
 			t.Fatalf("%s has %q %d times", shell, words[0], strings.Count(out, words[0]))

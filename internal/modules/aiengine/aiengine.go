@@ -194,9 +194,16 @@ func (e *Engine) Start(ctx context.Context, bus *core.EventBus, pipeline *core.A
 		return nil
 	}
 	settings := cfg.GetModuleSettings(ModuleName)
-	if x, err := newAlertExplainer(settings, core.ConfiguredSecretValues(cfg), systemdBindings()); err != nil {
+	bindings := systemdBindings()
+	bindings.dataDir = cfg.Bus.DataDir
+	if x, err := newAlertExplainer(settings, core.ConfiguredSecretValues(cfg), bindings); err != nil {
 		e.logger.Warn().Err(err).Msg("Explaining alerts is off: alert_explain has a wrong setting")
 	} else {
+		if x.key != nil && x.key.valid != nil {
+			if problem := x.key.problem(); problem != "" {
+				e.logger.Warn().Str("reason", problem).Msg("Explaining alerts waits for its key. " + explainMessage(problem, x))
+			}
+		}
 		x.life = e.ctx
 		e.explainer.Store(x)
 	}

@@ -1,6 +1,10 @@
 package api
 
 import (
+	"cmp"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"strconv"
 	"sync"
@@ -24,7 +28,8 @@ type doorRules struct {
 	mu        sync.Mutex
 	own       *core.AddressSet
 	blocked   *core.AddressSet
-	read      time.Time // when blocked was read
+	read      time.Time              // when blocked was read
+	places    *core.AddressCountries // nil: no entry asks for a country
 	visits    map[string]*visits
 	told      map[string]told
 	visitsCut time.Time // when old entries were last thrown away
@@ -46,6 +51,7 @@ type told struct {
 type ruled struct {
 	key, text string
 	limit     *core.WebDoorLimit
+	person    string // what stands for a signed-in person, such as "cookie sid"; never its value
 	count     *atomic.Int64
 	check     bool // the visitor gets the human check in place of a refusal
 }
@@ -56,19 +62,45 @@ func (d *door) rule(event *core.SecurityEvent) *ruled {
 	if d.refusesAddress(event.SourceIP) {
 		return &ruled{key: "address " + who, text: "the address is blocked", count: &d.byAddress}
 	}
+	country := ""
+	if d.rules.places != nil && !d.enforcement.Allows(event.SourceIP) {
+		country = d.rules.places.Country(event.SourceIP)
+	}
 	for i, deny := range d.cfg.Deny {
-		if deny.Fits(event) {
+		if deny.Fits(event, country) {
 			return &ruled{key: "deny " + strconv.Itoa(i) + " " + who, text: fmt.Sprintf("entry %d of web_door.deny", i+1), count: &d.byRule}
 		}
 	}
 	var over *ruled
-	for i := range d.cfg.Limits {
+	reached := func(i int, who, person string) {
 		// Each limit counts, also when another one is reached.
-		if key := "limit " + strconv.Itoa(i) + " " + who; d.tooMany(event, &d.cfg.Limits[i], key) && over == nil {
-			over = &ruled{key: key, limit: &d.cfg.Limits[i], count: &d.byLimit, text: fmt.Sprintf("more than %d requests in %s", d.cfg.Limits[i].Requests, d.cfg.Limits[i].Per)}
+		limit := &d.cfg.Limits[i]
+		if key := "limit " + strconv.Itoa(i) + " " + who; d.tooMany(event, limit, key) && over == nil {
+			over = &ruled{key: key, limit: limit, person: person, count: &d.byLimit, text: fmt.Sprintf("more than %d requests in %s", limit.Requests, limit.Per)}
+		}
+	}
+	values := make([]string, len(d.cfg.Limits))
+	places := make([]string, len(d.cfg.Limits))
+	for i := range d.cfg.Limits {
+		if values[i], places[i] = d.cfg.Limits[i].Person(event); places[i] == "" {
+			reached(i, who, "")
+		}
+	}
+	for i, value := range values {
+		// An address over its own limit may be inventing names, which would fill the table.
+		if places[i] != "" && value != "" && over == nil {
+			reached(i, d.personKey(value), places[i])
 		}
 	}
 	return over
+}
+
+// personKey stands for a session or a name. The key is new at each start, so
+// nobody can work out the value later.
+func (d *door) personKey(value string) string {
+	mac := hmac.New(sha256.New, d.checkKey)
+	_, _ = mac.Write([]byte("person\n" + value))
+	return hex.EncodeToString(mac.Sum(nil)[:16])
 }
 
 func (d *door) refusesAddress(ip string) bool {
@@ -92,7 +124,7 @@ func (d *door) refusesAddress(ip string) bool {
 
 // tooMany counts a request. The time begins with the first request of a visitor.
 func (d *door) tooMany(event *core.SecurityEvent, limit *core.WebDoorLimit, key string) bool {
-	if event.SourceIP == "" { // these are many visitors
+	if event.SourceIP == "" && limit.ByAddress() { // these are many visitors
 		return false
 	}
 	covers := false
@@ -172,19 +204,29 @@ func (d *door) tell(event *core.SecurityEvent, hit *ruled, number string, refuse
 	if hit.limit != nil {
 		out.Type, out.Severity = limitExceeded, core.SeverityMedium
 	}
+	if hit.person != "" {
+		out.Details["counted_by"] = hit.person
+		out.ObservationOnly = true // other people may share the address
+	}
 	d.work.Go(func() {
 		d.store(out)
 		if hit.limit == nil || d.alert == nil {
 			return
 		}
-		text := fmt.Sprintf("%s sent more than %d requests in %s to %s. ", event.SourceIP, hit.limit.Requests, hit.limit.Per, hit.limit.Path)
+		who := event.SourceIP
+		advice := []string{"If these are attempts to sign in, look for accounts that were opened from this address", "If many people share this address, raise requests in web_door.limits or add the address to enforcement.global_allow_list"}
+		if hit.person != "" {
+			who = "One signed-in person (counted by the " + hit.person + "), last seen at " + cmp.Or(event.SourceIP, "an unknown address") + ","
+			advice = []string{"Find the person in the log of your application by the time and the address, and ask whether a program uses the account", "If that is normal for your application, raise requests in web_door.limits"}
+		}
+		text := fmt.Sprintf("%s sent more than %d requests in %s to %s. ", who, hit.limit.Requests, hit.limit.Per, hit.limit.Path)
 		if refused {
 			text += "The web door refuses more of them until this time is over."
 		} else {
 			text += "The web door only reports it, because enforcement.dry_run is true."
 		}
 		alert := core.NewAlert(out, "Too Many Requests From One Visitor", text)
-		alert.Mitigations = []string{"If these are attempts to sign in, look for accounts that were opened from this address", "If many people share this address, raise requests in web_door.limits or add the address to enforcement.global_allow_list"}
+		alert.Mitigations = advice
 		d.alert(alert)
 	})
 	return number

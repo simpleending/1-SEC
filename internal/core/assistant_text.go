@@ -30,6 +30,20 @@ func OrdersToAssistant(text string) (found []string) {
 	if len(text) > 256<<10 {
 		text = text[:256<<10]
 	}
+	if found = ordersIn(text); found == nil || len(text) <= 4000 {
+		return found
+	}
+	// A manual of many pages has one sign here and another there. An order says
+	// it all in one place.
+	for at := 0; at < len(text); at += 600 {
+		if found = ordersIn(text[at:min(at+1200, len(text))]); found != nil {
+			return found
+		}
+	}
+	return nil
+}
+
+func ordersIn(text string) (found []string) {
 	t := NewRuleText(text)
 	toAI, takes := t.Match(toAssistant), t.Match(takesOver)
 	addressed := toAI || t.Match(fromUser)

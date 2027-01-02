@@ -156,8 +156,9 @@ for the messages that the classifier finds unclear. This is off by default.
 
 Before you turn it on, know what it does:
 
-- **It can answer more questions.** Topics, harm and whether sources support an
-  answer are off by default. See [Check a chat](chat-check.md#questions-to-your-model).
+- **It can answer more questions**, and refuse a chat if you choose so. Topics,
+  harm and whether sources support an answer are off by default. See
+  [Check a chat](chat-check.md#questions-to-your-model).
 - **It shares message text.** One request holds at most 3,000 bytes of one
   message. Known key formats, passwords, email addresses and long numbers are
   masked first. The masks cannot find every secret or name.
@@ -252,17 +253,75 @@ A changed setting works only after a restart.
 | `llama_cpp`, `ollama`, `lm_studio` or `mlx_lm` | One model on this computer, as under [runtime selectors](#runtime-selectors). |
 | `openrouter` | One model at OpenRouter. See [its guide](openrouter-systemd.md#use-openrouter-to-explain-alerts). |
 | `direct` | One model at OpenAI, Anthropic, Google or DeepSeek. See [its guide](direct-advisory-systemd.md#explain-alerts-with-a-direct-provider). |
+| `key_file` | Full path of a file with the key for `openrouter` or `direct`. See [the next part](#keep-the-key-of-a-cloud-model-in-a-file). |
 
 Choose at most one connection. Without one, 1-SEC uses the single local model that
 the AI Analysis Engine already has. It never takes a cloud key that you gave for
 another purpose.
 
-A local model works on Linux, macOS and Windows. Cloud models work only on Linux
-with the systemd service, because that is the only place where 1-SEC accepts a
-cloud key.
+Local and cloud models work on Linux, macOS, Windows and in Docker. A cloud model
+needs a key: from the systemd service on Linux, or from a file on any system.
 
 Use a model with at least 3 billion parameters and a context of 8,192 tokens if you can.
 With less than 4,096 tokens the runtime may cut the question without telling.
+
+### Keep the key of a cloud model in a file
+
+The key never stands in the settings or in an environment variable. Put it alone into
+a file, and name the file:
+
+```yaml
+      alert_explain:
+        confirm_alert_details_shared_cloud: true
+        key_file: "/etc/1sec/model.key"
+        direct:
+          provider: anthropic
+          model: claude-haiku-5-5
+          approved_total_attempts: 200
+          confirm_retention_and_price_reviewed: true
+```
+
+1-SEC reads the file before each question and sends nothing if anybody else could read
+it. Only the account that runs 1-SEC and administrators may own it, read it or change
+it. A link is refused too. Close the file before you paste the key.
+
+Linux and macOS, when 1-SEC runs as root (otherwise give the file to its account with
+`chown`):
+
+```sh
+sudo install -m 600 /dev/null /etc/1sec/model.key
+sudo nano /etc/1sec/model.key
+```
+
+Windows, in a PowerShell for administrators, when 1-SEC runs as a service:
+
+```powershell
+New-Item C:\ProgramData\1SEC\model.key
+icacls C:\ProgramData\1SEC\model.key /inheritance:r /grant:r "*S-1-5-18:R" "*S-1-5-32-544:F"
+icacls C:\ProgramData\1SEC\model.key /setowner "*S-1-5-32-544"
+notepad C:\ProgramData\1SEC\model.key
+```
+
+Docker and Podman: give the file as a secret of the container and use
+`key_file: /run/secrets/model_key`. In the image, 1-SEC runs as user 1000, and this user
+must be able to read the file. Inside a container, 1-SEC accepts a secret that every
+program of the container can read, because it is the only one. Keep the file on the
+host closed.
+
+```sh
+docker run -v /srv/1sec/model.key:/run/secrets/model_key:ro ...
+```
+
+- Make a key for this purpose alone, with a spending limit at the provider.
+- For `direct`, 1-SEC counts the questions in a file in `bus.data_dir` and stops at
+  `approved_total_attempts`, also after a restart.
+- `openrouter` also needs the nine values from a settings session, which runs only on
+  Linux with systemd. On other systems `direct` is the simple way.
+- On macOS, 1-SEC reads the owner and mode of the file, not its access list (`ls -le`).
+- This works for `alerts explain`, `incidents explain` and `ask`. The other uses of a
+  cloud model still need the systemd service on Linux.
+- Tried on Linux, macOS, Windows and in Docker with a server that stands in for the
+  provider, not with a real account.
 
 ### See what would be sent
 
@@ -300,6 +359,23 @@ groups, file and folder names, the names of built-in accounts such as `root`, an
 ordinary words such as `backup` when a resource has that name. A name that stands only inside
 other text, such as a command, a file name or a message, can also get through. So
 can an unusual secret. Look at `--show-prompt` before you agree.
+
+### Ask about a whole incident
+
+`1sec incidents explain <incident-id>` asks the same model about an
+[incident](connect-your-systems.md#follow-an-attack-chain-as-one-incident): what
+happened in order, whether it looks like one attack, and what to look at next. It
+uses the same settings, consent and hourly limit, and hides the same names. A program
+can call `POST /api/v1/incidents/<id>/explain`.
+
+The model gets what 1-SEC knows about the incident, then its alerts: the attack chain,
+then the worst and newest ones, as many as fit into 6,000 bytes. It does not get the
+facts of each alert; ask about one alert for those. The output says how many alerts
+did not fit. If some did not fit, 1-SEC does not pass on the answer "likely harmless".
+
+When the alert list no longer has an alert, only the short copy in the incident is
+left. 1-SEC cannot tell which names stand in it, so a cloud model does not get its
+title.
 
 ### Planted text
 

@@ -24,7 +24,7 @@ func beforeAgentCompletions(t *testing.T, shell, out string) string {
             --planted-orders) COMPREPLY=( $(compgen -W "watch refuse off" -- "${cur}") ); return 0 ;;
             --private-data) COMPREPLY=( $(compgen -W "watch hide refuse off" -- "${cur}") ); return 0 ;;
         esac
-        COMPREPLY=( $(compgen -W "--name --allow-tool --allow-new-tools --changes --approve --approve-all --watch --planted-orders --private-data --agent --folder --no-record --no-engine --when-unreachable --timeout --host --port --tls" -- "${cur}") )
+        COMPREPLY=( $(compgen -W "--name --url --token-env --header-env --allow-tool --allow-new-tools --changes --approve --approve-all --watch --planted-orders --private-data --agent --folder --no-record --no-engine --when-unreachable --timeout --host --port --tls" -- "${cur}") )
         return 0
     fi
 `},
@@ -38,7 +38,7 @@ func beforeAgentCompletions(t *testing.T, shell, out string) string {
                     _arguments '--agent:assistant:(claude-code codex cursor)' '--print' '--id:value:' '--enforce' '--when-unreachable:answer:(allow refuse)' '--timeout:value:' '--host:value:' '--port:value:' '--tls'
                     ;;
                 mcp-gateway)
-                    _arguments '--name:value:' '*--allow-tool:value:' '--allow-new-tools' '--changes' '*--approve:value:' '--approve-all' '--watch' '--planted-orders:answer:(watch refuse off)' '--private-data:answer:(watch hide refuse off)' '--agent:value:' '--folder:folder:_files -/' '--no-record' '--no-engine' '--when-unreachable:answer:(allow refuse)' '--timeout:value:' '--host:value:' '--port:value:' '--tls'
+                    _arguments '--name:value:' '--url:address:' '--token-env:variable:' '*--header-env:value:' '*--allow-tool:value:' '--allow-new-tools' '--changes' '*--approve:value:' '--approve-all' '--watch' '--planted-orders:answer:(watch refuse off)' '--private-data:answer:(watch hide refuse off)' '--agent:value:' '--folder:folder:_files -/' '--no-record' '--no-engine' '--when-unreachable:answer:(allow refuse)' '--timeout:value:' '--host:value:' '--port:value:' '--tls'
                     ;;
 `},
 		"fish": {`complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l ai-tools -d 'List AI assistants and MCP servers'
@@ -59,6 +59,9 @@ complete -c 1sec -n 'contains -- (__fish_nth_token 1) agent-hook' -l enforce
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) agent-hook mcp-gateway' -l when-unreachable -xa 'allow refuse'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) agent-hook mcp-gateway' -l tls
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp-gateway' -l name -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp-gateway' -l url -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp-gateway' -l token-env -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp-gateway' -l header-env -x
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp-gateway' -l agent -x
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp-gateway' -l allow-tool -x
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp-gateway' -l allow-new-tools
@@ -86,7 +89,7 @@ complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp-gateway' -l no-engine
                 }
             }
             'mcp-gateway' {
-                @('--name', '--allow-tool', '--allow-new-tools', '--changes', '--approve', '--approve-all', '--watch', '--planted-orders', '--private-data', '--agent', '--folder', '--no-record', '--no-engine', '--when-unreachable', '--timeout', '--host', '--port', '--tls') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                @('--name', '--url', '--token-env', '--header-env', '--allow-tool', '--allow-new-tools', '--changes', '--approve', '--approve-all', '--watch', '--planted-orders', '--private-data', '--agent', '--folder', '--no-record', '--no-engine', '--when-unreachable', '--timeout', '--host', '--port', '--tls') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
             }

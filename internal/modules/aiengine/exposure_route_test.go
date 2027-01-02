@@ -121,7 +121,7 @@ func explanationHarness(t *testing.T, provider string) *explanationFixture {
 		return directAdvisoryConnection{p, k, newDirectAdvisoryClient(p, tr)}
 	}, func(c OpenRouterAdvisoryConfig, k OpenRouterCredentialSource) *openRouterAdvisory {
 		return newOpenRouterAdvisory(c, k, &http.Client{Transport: tr}, time.Now)
-	}}
+	}, ""}
 	return f
 }
 func callExplanation(t *testing.T, r *ExposureRoute, asset, status string, allowed func() bool) (x.Result, error) {

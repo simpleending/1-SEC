@@ -1,4 +1,4 @@
-// Package mcpgate stands between an MCP client and one local MCP server. It
+// Package mcpgate stands between an MCP client and one MCP server. It
 // passes messages on, and decides about tools: which may be seen, which may be
 // called, and whether a tool still is what it was when a person approved it.
 package mcpgate
@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -38,15 +39,17 @@ const (
 
 // Options of one gateway.
 type Options struct {
-	Name     string   // of the server, as in mcp__name__tool
-	Agent    string   // name for the role policy and for a pause
-	Command  []string // the server
-	Allow    []string // tools that may be used; empty: all approved ones
-	AllowNew bool     // take new tools without asking
-	Watch    bool     // report and record, and refuse nothing except for a paused agent
-	Orders   string   // orders to the assistant in an answer: ContentOff, ContentWatch (also "") or ContentRefuse
-	Private  string   // keys and personal data in calls and answers: also ContentHide
-	Folder   string   // for pins and the call record
+	Name     string      // of the server, as in mcp__name__tool
+	Agent    string      // name for the role policy and for a pause
+	Command  []string    // the server, or:
+	URL      string      // its address, see RemoteAddress
+	Headers  http.Header // for that address: keys from variables of the environment
+	Allow    []string    // tools that may be used; empty: all approved ones
+	AllowNew bool        // take new tools without asking
+	Watch    bool        // report and record, and refuse nothing except for a paused agent
+	Orders   string      // orders to the assistant in an answer: ContentOff, ContentWatch (also "") or ContentRefuse
+	Private  string      // keys and personal data in calls and answers: also ContentHide
+	Folder   string      // for pins and the call record
 	Record   bool
 
 	Client            *agentcall.Client // nil: do not ask the engine
@@ -122,6 +125,12 @@ func Run(ctx context.Context, o Options) (int, error) {
 	}
 	if o.Record {
 		g.record.path = RecordFile(o.Folder, o.Name)
+	}
+	if o.URL != "" {
+		if err := g.runRemote(ctx); err != nil {
+			return 1, err
+		}
+		return 0, nil
 	}
 
 	cmd := exec.Command(o.Command[0], o.Command[1:]...)
@@ -526,30 +535,36 @@ func (g *gateway) serverToClient(server io.Reader) error {
 		if err != nil {
 			return err
 		}
-		parts, list, unclear := split(line)
-		if unclear != nil {
-			g.drop("server")
-			continue
-		}
-		changed := false
-		pass := parts[:0:0]
-		for _, part := range parts {
-			next, ok := g.fromServer(part)
-			changed = changed || !ok || len(next) != len(part) || &next[0] != &part[0]
-			if ok {
-				pass = append(pass, next)
-			}
-		}
-		if len(pass) == 0 {
-			continue
-		}
-		if changed {
-			line = join(pass, list)
-		}
-		if err := g.toClient(line); err != nil {
+		if err := g.serverMessage(line); err != nil {
 			return err
 		}
 	}
+}
+
+// serverMessage checks one line of the server and passes it on. The error is
+// that of the client's side.
+func (g *gateway) serverMessage(line []byte) error {
+	parts, list, unclear := split(line)
+	if unclear != nil {
+		g.drop("server")
+		return nil
+	}
+	changed := false
+	pass := parts[:0:0]
+	for _, part := range parts {
+		next, ok := g.fromServer(part)
+		changed = changed || !ok || len(next) != len(part) || &next[0] != &part[0]
+		if ok {
+			pass = append(pass, next)
+		}
+	}
+	if len(pass) == 0 {
+		return nil
+	}
+	if changed {
+		line = join(pass, list)
+	}
+	return g.toClient(line)
 }
 
 // fromServer returns the message to pass on. A list of tools is known by its
@@ -751,6 +766,9 @@ func (g *gateway) report(raw json.RawMessage, name, before, orders string) map[s
 		"description": redact.Cut(redact.Text(description), 16<<10), "parameters": redact.Cut(redact.Text(string(tool["inputSchema"])), 16<<10)}
 	if before != "" {
 		details["changed_from"] = before
+	}
+	if at, err := RemoteAddress(g.URL); err == nil {
+		details["mcp_server_url"] = at.Scheme + "://" + at.Host + at.Path // the rest can hold a key
 	}
 	return details
 }

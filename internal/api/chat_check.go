@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/1sec-project/1sec/internal/modules/llmfirewall"
@@ -24,11 +25,41 @@ const (
 	targetHeader  = "X-OneSec-Output-Target"
 	callerHeader  = "X-OneSec-Caller" // "application" means that only the owner's own program uses the gateway
 	chatCheckBody = 4 << 20           // a long conversation; LiteLLM sends the text of it twice
+	chatFilesBody = 24 << 20          // the same with pictures or documents
 	// A gateway sends the messages of all its users from one address.
 	chatChecksPerSecond = 2000
 	agentCallPath       = "/api/v1/agents/call"
 	agentCallsPerSecond = 2000 // many sessions and agents on one computer
 )
+
+// largeChats bounds the memory for requests with pictures or documents. The
+// files live until the answer is written, and so does the place.
+var largeChats = make(chan struct{}, 2)
+
+const largeChatWait = 5 * time.Second
+
+func isLargeChat(r *http.Request) bool {
+	return r.Method == http.MethodPost && r.URL.Path == liteLLMPath && r.ContentLength > chatCheckBody && r.ContentLength <= chatFilesBody
+}
+
+// placeForLargeChat waits for a place. When it returns false it has answered
+// already, or nobody waits for an answer.
+func placeForLargeChat(w http.ResponseWriter, r *http.Request) (leave func(), ok bool) {
+	if !isLargeChat(r) {
+		return func() {}, true
+	}
+	wait := time.NewTimer(largeChatWait)
+	defer wait.Stop()
+	select {
+	case largeChats <- struct{}{}:
+		return func() { <-largeChats }, true
+	case <-wait.C:
+		w.Header().Set("Cache-Control", "no-store")
+		writeError(w, http.StatusServiceUnavailable, "busy", "too many chats with large files at the same time")
+	case <-r.Context().Done():
+	}
+	return nil, false
+}
 
 func isChatCheck(path string) bool { return path == chatCheckPath || path == liteLLMPath }
 
@@ -67,7 +98,14 @@ func (s *Server) readChatCheck(w http.ResponseWriter, r *http.Request, body any,
 		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
 		return false
 	}
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, chatCheckBody))
+	most, limit := int64(chatCheckBody), "4 MiB"
+	if isLargeChat(r) { // and has a place
+		most = chatFilesBody
+	}
+	if r.URL.Path == liteLLMPath {
+		limit = "24 MiB"
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, most))
 	if strict {
 		decoder.DisallowUnknownFields()
 	}
@@ -81,7 +119,7 @@ func (s *Server) readChatCheck(w http.ResponseWriter, r *http.Request, body any,
 		if r.URL.Path == liteLLMPath {
 			status = http.StatusServiceUnavailable // for this its unreachable_fallback decides
 		}
-		writeError(w, status, "body_too_large", "a chat check holds at most 4 MiB")
+		writeError(w, status, "body_too_large", "a chat check holds at most "+limit)
 		return false
 	}
 	if err != nil {
@@ -134,12 +172,12 @@ func (s *Server) handleChatCheck(w http.ResponseWriter, r *http.Request) {
 // liteLLMRequest holds the fields of LiteLLM's generic guardrail API that are
 // used here. Other fields are allowed: newer versions add some.
 type liteLLMRequest struct {
-	Texts      []string          `json:"texts"`
-	Images     []json.RawMessage `json:"images"`
-	InputType  string            `json:"input_type"`
-	CallID     string            `json:"litellm_call_id"`
-	TraceID    string            `json:"litellm_trace_id"`
-	Model      string            `json:"model"`
+	Texts      []string `json:"texts"`
+	Images     []string `json:"images"`
+	InputType  string   `json:"input_type"`
+	CallID     string   `json:"litellm_call_id"`
+	TraceID    string   `json:"litellm_trace_id"`
+	Model      string   `json:"model"`
 	Structured []struct {
 		Role    string          `json:"role"`
 		Content json.RawMessage `json:"content"`
@@ -172,8 +210,21 @@ type liteLLMReply struct {
 }
 
 func (s *Server) handleLiteLLM(w http.ResponseWriter, r *http.Request) {
+	leave, ok := placeForLargeChat(w, r)
+	if !ok {
+		return
+	}
+	defer leave()
 	var body liteLLMRequest
 	if !s.readChatCheck(w, r, &body, false) {
+		return
+	}
+	letters := 0
+	for _, text := range body.Texts {
+		letters += len(text)
+	}
+	if letters > chatCheckBody/2 { // only files may make a request larger
+		writeError(w, http.StatusServiceUnavailable, "body_too_large", "a chat check holds at most 2 MiB of text")
 		return
 	}
 	fromApplication := strings.EqualFold(r.Header.Get(callerHeader), "application")
@@ -207,8 +258,11 @@ func (s *Server) handleLiteLLM(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if len(request.Messages) == 0 {
-		writeJSON(w, http.StatusOK, liteLLMReply{Action: "NONE"}) // only pictures or tool calls
+	if request.Direction == "prompt" {
+		request.Files, request.FilesLeft = body.files()
+	}
+	if len(request.Messages)+len(request.Files)+request.FilesLeft == 0 {
+		writeJSON(w, http.StatusOK, liteLLMReply{Action: "NONE"}) // only tool calls
 		return
 	}
 	reply, ok := s.runChatCheck(w, r, request)

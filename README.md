@@ -187,7 +187,7 @@ Use authenticated sources for tenant and principal labels. The agent checks comp
 The deployment examples use [v0.7.1](https://github.com/simpleending/1-sec/releases/tag/v0.7.1). Verify the archive and matching documentation for your platform. Prefer the [published release catalog](https://github.com/simpleending/1-sec/releases) when choosing a different version.
 
 - The offline console opens command help without running commands. /ai setup and /openrouter setup explain the available setup paths; they don't run a model or contact a provider.
-- Optional OpenRouter and direct-provider routes use separately configured, managed Linux/systemd API keys. The matching Linux archives and repository source include the guides `docs/openrouter-systemd.md` and `docs/direct-advisory-systemd.md`. Triage and deep analysis can use different routes. These are not consumer sign-ins, browser OAuth, or Windows credential setup. An unavailable route does not automatically fall back. [Local runtime advisory](docs/local-advisory.md) is a separate opt-in path for a runtime the operator already manages.
+- Optional OpenRouter and direct-provider routes use separately configured, managed Linux/systemd API keys. The matching Linux archives and repository source include the guides `docs/openrouter-systemd.md` and `docs/direct-advisory-systemd.md`. Triage and deep analysis can use different routes. These are not consumer sign-ins, browser OAuth, or Windows credential setup. An unavailable route does not automatically fall back. Explaining an alert or incident and `1sec ask` can also take the key [from a protected file](docs/local-advisory.md#keep-the-key-of-a-cloud-model-in-a-file) on any system. [Local runtime advisory](docs/local-advisory.md) is a separate opt-in path for a runtime the operator already manages.
 - The optional wheelhouse check reviews supplied package artifacts before an offline build. It does not intercept ordinary installs. A rejected or malformed reader response does not replace an existing export report.
 - The optional Rust scanner processes supplied telemetry. Portable packages do not include native packet capture. A Fleet count, local alert or reported execution alone does not prove automatic enrollment, recovery after restart, or a completed application containment effect.
 
@@ -369,7 +369,7 @@ The [0.7.2 synthetic checks](docs/security-updates/2026-12-28-v0.7.2-benign-chec
 1sec check mail PATH             Look for fraud in stored mail; also media FILE, domain NAME (0.7.2 development)
 1sec agents                      Show AI agent sessions; pause or resume one (0.7.2 development)
 1sec agent-hook --agent codex --print   Show the settings that let an assistant ask 1-SEC first (0.7.2 development)
-1sec mcp-gateway --name files -- CMD    Put a gateway in front of a local MCP server (0.7.2 development)
+1sec mcp-gateway --name files -- CMD    Put a gateway in front of an MCP server (0.7.2 development)
 1sec scan dataset train.csv      List dataset rows to look at (0.7.2 development)
 1sec check --host                Check this computer's security settings, read-only (0.7.2 development)
 1sec compliance --framework nist Supporting evidence per requirement (0.7.2 development)

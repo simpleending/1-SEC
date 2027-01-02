@@ -131,5 +131,5 @@ func writeAITools(w io.Writer, outFmt OutputFormat, r *aitools.Report, allUsers 
 	if r.LeftOut > 0 {
 		fmt.Fprintf(w, "%d more entries did not fit and are not shown.\n", r.LeftOut)
 	}
-	fmt.Fprintln(w, "This reads known settings files only. It does not judge what a server, skill or plug-in really does.")
+	fmt.Fprintln(w, "This reads known settings files and the text of skills. It does not judge what a server, skill or plug-in really does.")
 }

@@ -23,7 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import graphql
 
-from lib import Engine, check, free_port, run_row, sh, wait
+from lib import BIN, Engine, check, free_port, run_row, sh, wait
 
 ROW = "WEB-DOOR"
 IMAGES = {
@@ -105,6 +105,7 @@ def nginx_settings():
   location = /_onesec {{ internal; proxy_pass http://onesec/ask/nginx; proxy_http_version 1.1; proxy_set_header Connection "";
     proxy_pass_request_body off; proxy_set_header Content-Length ""; proxy_set_header Host $host;
     proxy_set_header X-Original-URI $request_uri; proxy_set_header X-Original-Method $request_method;
+    proxy_set_header X-Original-Content-Length $content_length; proxy_set_header X-Original-Transfer-Encoding $http_transfer_encoding;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for; proxy_connect_timeout 1s; proxy_read_timeout 1s; {extra} }}
   location @onesec_down {{ return 204; }} }}
 """
@@ -120,7 +121,7 @@ server {{ listen {PORTS['nginx']['plain']}; location / {{ proxy_pass http://127.
 
 def caddy_settings():
     log = "log {\n output file /logs/caddy.log {\n mode 0644\n }\n format json\n }"
-    ask = f"forward_auth 127.0.0.1:{DOOR} {{\n uri /ask/caddy\n transport http {{\n dial_timeout 1s\n response_header_timeout 1s\n }}\n }}"
+    ask = f"forward_auth 127.0.0.1:{DOOR} {{\n uri /ask/caddy\n header_up X-Original-Content-Length {{header.Content-Length}}\n transport http {{\n dial_timeout 1s\n response_header_timeout 1s\n }}\n }}"
     app = f"reverse_proxy 127.0.0.1:{APP}"
     ports = PORTS["caddy"]
     return f"""{{
@@ -340,6 +341,76 @@ def own_rules(engine):
     check("the status counts each kind of refusal", [state[k] for k in ("refused_address", "refused_limit", "refused_rule", "refused")] == [2 * servers, 5 * servers, 2 * servers, 9 * servers], json.dumps(state))
 
 
+def persons_places_sizes(engine):
+    """Limits for each signed-in person, countries and the size of a request."""
+    for i, name in enumerate(IMAGES, 1):
+        port, home, abroad = PORTS[name]["closed"], f"127.0.{i}.6", f"127.0.{i + 50}.6"
+        got = {who: [ask(port, "/account", {"Cookie": f"theme=dark; sid={who}-{name}"}, home)[0] for _ in range(6)] for who in ("ann", "bob")}
+        check(f"{name}, two people at one address have a limit each", list(got.values()) == [[200] * 4 + [403] * 2] * 2, f"{got}")
+        got = [ask(port, "/account", {"Cookie": f"sid=eve-{name}"}, f"127.0.{i}.{20 + n}")[0] for n in range(6)]
+        check(f"{name}, one person at six addresses has one limit", got == [200] * 4 + [403] * 2, f"{got}")
+        got = [ask(port, "/account", {"Cookie": f"sid=new{n}"}, f"127.0.{i}.7")[0] for n in range(25)]
+        check(f"{name}, invented names do not help: the limit of the address stays", got == [200] * 20 + [403] * 5, f"{got.count(200)} of {len(got)} passed")
+        got = [ask(port, "/admin/a", None, home)[0], ask(port, "/admin/a", None, abroad)[0], ask(port, "/", None, abroad)[0], ask(port, "/admin/a", None, VISITOR[name]["plain"])[0]]
+        check(f"{name}, /admin/ only from one country, an unknown address passes", got == [200, 403, 200, 200], f"{got}")
+        reached.clear()
+        kind = {"Content-Type": "application/x-www-form-urlencoded"}
+        got = [ask(port, page, kind, home, body=b"text=" + b"a" * size)[0] for page, size in (("/contact", 2_000), ("/contact", 20_000), ("/other", 20_000))]
+        check(f"{name}, a form of 20 KB is too large for one page only", got == [200, 403, 200] and len(reached) == 2, f"{got}")
+        if name in ("nginx", "caddy"):
+            got = [ask(port, "/strict", kind, home, body=b"text=a")[0], ask(port, "/strict", None, home)[0], ask(port, "/strict", kind, home, body=iter([b"text=a"]))[0]]
+            check(f"{name}, a request that hides its length is refused where the owner says so", got == [200, 200, 403], f"{got}")
+        people = [a for a in wait(lambda: (lambda rows: rows if len(rows) >= 3 else None)([a for a in engine.alerts() if "counted by the cookie sid" in a["description"] and f"at 127.0.{i}." in a["description"]]), 15) or []]
+        check(f"{name}, one alert for each person over the limit", len(people) == 3, f"{[a['description'][:90] for a in people]}")
+    events = json.dumps(engine.get("/api/v1/events?limit=500"))
+    with open(engine.log, errors="replace") as f:
+        leaked = [who for who in ("ann-", "bob-", "eve-") if who in events or who in f.read() or who in json.dumps(engine.alerts())]
+    check("no cookie value is kept", not leaked and "web_request_limit" in events, f"{leaked}")
+
+
+EXPLOITS = {
+    "Exchange": "/autodiscover/autodiscover.json?@shop.example/mapi/nspi/?&Email=autodiscover/autodiscover.json%3F@shop.example",
+    "Citrix": "/vpn/../vpns/cfg/smb.conf",
+}
+MAIL_PROGRAMS = ("/autodiscover/autodiscover.json?Email=ann%40shop.example&Protocol=EWS&RedirectCount=1", "/autodiscover/autodiscover.json/v1.0/ann@shop.example?Protocol=ActiveSync",
+                 "/mapi/nspi/?MailboxId=7d1a@shop.example", "/vpn/index.html", "/vpns/portal/homepage.html")
+
+
+def known_holes(engine):
+    for i, name in enumerate(IMAGES, 1):
+        port, good = PORTS[name]["closed"], f"127.0.{i}.8"
+        got = [ask(port, target, None, good)[0] for target in MAIL_PROGRAMS]
+        check(f"{name}, mail programs and gateway pages pass", got == [200] * len(MAIL_PROGRAMS), f"{got}")
+        # Traefik cleans the address first, so the way out of the folder is gone before anybody asks.
+        for n, (what, target) in enumerate(EXPLOITS.items()):
+            if (name, what) == ("traefik", "Citrix"):
+                continue
+            visitor = f"127.0.{i}.{9 + n}"
+            status = ask(port, target, None, visitor)[0]
+            rows = wait(lambda: found(engine, visitor), 15) or []
+            check(f"{name}, the old hole of {what} is refused and named once", status == 403 and len(rows) == 1 and "CVE-20" in rows[0]["description"], f"{status} {[(a['type'], a['description'][-200:]) for a in rows]}")
+        check(f"{name}, no alert about them", not found(engine, good), f"{[a['title'] for a in found(engine, good)]}")
+
+
+EDITOR = "%3Cscript%3Edocument.cookie%3C/script%3E"
+
+
+def exceptions(engine):
+    """One field of one page may hold a script. The same text anywhere else is refused."""
+    for i, name in enumerate(IMAGES, 1):
+        port, visitor = PORTS[name]["closed"], f"127.0.{i}.11"
+        pages = {"the page and field of the exception": f"/posts/new?text={EDITOR}", "another field": f"/posts/new?title={EDITOR}", "another page": f"/posts/old?text={EDITOR}",
+                 "another attack in the same field": "/posts/new?text=1%27%20UNION%20SELECT%20username,password%20FROM%20users--"}
+        got = {what: ask(port, target, None, visitor)[0] for what, target in pages.items()}
+        check(f"{name}, an exception opens one field for one kind", list(got.values()) == [200, 403, 403, 403], f"{got}")
+        rows = wait(lambda: (lambda rows: rows if len(rows) >= 3 else None)(found(engine, visitor)), 15) or found(engine, visitor)
+        check(f"{name}, and keeps only that one quiet", len(rows) == 3, f"{[a['description'][:80] for a in rows]}")
+    listed = sh(BIN, "api", "exceptions", "--config", engine.path, "--api-key", engine.key, env=engine.env(), cwd=engine.folder).stdout
+    row = next((line.split("\u2502") for line in listed.splitlines() if "/posts/new" in line), [])
+    kept = [int(cell) for cell in row if cell.strip().isdigit()]
+    check("1sec api exceptions counts what they kept quiet", len(kept) == 1 and kept[0] >= len(IMAGES) and kept[0] % len(IMAGES) == 0, listed[-500:])
+
+
 BROWSER = '''
 const script = require("fs").readFileSync(0, "utf8").match(/<script[^>]*>([^]*)<\\/script>/)[1];
 const kept = {};
@@ -414,6 +485,18 @@ def body():
     rules = {"refuse_addresses": ["127.0.40.0/24"], "limits": [{"path": "/login", "requests": 5, "per": "1m"}], "deny": [{"path": "/internal/*"}, {"path": "/*", "methods": ["DELETE"]}]}
     with Engine(MODULES, {"web_door": {**door, **rules}, "enforcement": {"enabled": False, "dry_run": False}}, name="rules") as engine:
         own_rules(engine)
+    countries = os.path.join(WORK, "countries.csv")
+    with open(countries, "w") as f:
+        f.writelines(f"127.0.{i}.5,127.0.{i}.255,CH\n127.0.{i + 50}.0,127.0.{i + 50}.255,FR\n" for i in range(1, len(IMAGES) + 1))
+    rules = {"ip_country_file": countries, "limits": [{"path": "/account", "requests": 20, "per": "1m"}, {"path": "/account", "requests": 4, "per": "1m", "by": "cookie:sid"}],
+             "deny": [{"path": "/admin/*", "not_countries": ["CH"]}, {"path": "/contact", "larger_than_kb": 8}, {"path": "/strict", "larger_than_kb": 8, "or_no_length": True}]}
+    with Engine(MODULES, {"web_door": {**door, **rules}, "enforcement": {"enabled": False, "dry_run": False}}, name="persons") as engine:
+        persons_places_sizes(engine)
+    with Engine(MODULES, {"web_door": {**door, "block": [{"path": "/*", "rules": ["known_exploit"]}]}, "enforcement": {"enabled": False, "dry_run": False}}, name="holes") as engine:
+        known_holes(engine)
+    open_field = {"exceptions": [{"path": "/posts/new", "parameter": "text", "rules": ["xss"], "until": time.strftime("%Y-%m-%d", time.gmtime(time.time() + 30 * 86400)), "reason": "editors write HTML here"}]}
+    with Engine({**MODULES, "injection_shield": open_field}, {"web_door": {**door, "block": [{"path": "/*", "rules": ["all"]}]}, "enforcement": {"enabled": False, "dry_run": False}}, name="exceptions") as engine:
+        exceptions(engine)
     checks = [{"path": "/members/*"}, {"path": "/search", "after": 3, "per": "1m"}]
     with Engine(MODULES, {"web_door": {**door, "human_check": checks}, "enforcement": {"enabled": False, "dry_run": False}}, name="human") as engine:
         human_check(engine)

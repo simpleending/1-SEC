@@ -86,7 +86,7 @@ func readChatSettings(settings map[string]any) (c chatSettings, err error) {
 	}
 	stops := func(action string) bool { return action == actionBlock || action == actionMask }
 	outside := slices.ContainsFunc(slices.Collect(maps.Values(c.sensitive.kinds)), stops) ||
-		slices.ContainsFunc(c.own, func(r ownRule) bool { return stops(r.action) }) ||
+		slices.ContainsFunc(c.own, func(r ownRule) bool { return stops(r.action) }) || c.questions.harmBlocks() || c.questions.personalWaits() ||
 		slices.ContainsFunc(c.usage.limits, func(l usageLimit) bool { return stops(l.action) })
 	changes := outside || slices.ContainsFunc(slices.Collect(maps.Values(c.check.actions)), stops)
 	switch {
@@ -97,7 +97,7 @@ func readChatSettings(settings map[string]any) (c chatSettings, err error) {
 	case c.check.ifUnchecked == "":
 		c.check.ifUnchecked = "allow"
 	}
-	return c, nil
+	return c, c.checkRefusal()
 }
 
 func readCheckSettings(raw any) (checkSettings, error) {

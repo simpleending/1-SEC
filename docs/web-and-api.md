@@ -34,6 +34,7 @@ collectors:
 - For Caddy, set `mode 0640` in the log settings and give 1-SEC read access. For Envoy, the JSON log needs `method`, `path`, `response_code` and `downstream_remote_address`.
 - For nginx as JSON, use `log_format ... escape=json`. Without it a visitor can write fields of his own. If a field stands twice in one line, the line is checked, but nobody is named.
 - Values of head lines that hold secrets, such as `Authorization`, `Cookie`, `X-Api-Key` or `X-Csrf-Token`, are replaced before the event is written. The web door does the same. It also replaces the values of passwords, keys, tokens and card numbers in forms, JSON, XML and addresses such as `?access_token=...`. A value stays only when the attack stands in it.
+- IIS writes the path decoded, with `+` in place of a space, so an address in an alert can look a little different from the request.
 - **Not read:** HAProxy's own CLF form, and HAProxy lines sent straight to the syslog listener.
 
 ## Refuse attacks before they reach your application
@@ -58,7 +59,7 @@ web_door:
 
 - `path` is one page, or a folder that ends in `/*`. `/*` is everything. Letter size does not matter, and a page also covers what follows after it: `/login` counts for `/Login`, `/login/`, `/login/x` and `/login.json`, but not for `/logins`. An address that two programs may read differently, such as `/a/..%2fb`, counts as every path. A page that `X-Original-URL` or `X-Rewrite-URL` names is compared too, because some programs open that one.
 - Blocks and exceptions have no host name. **They count for all sites of this server.**
-- `rules` takes names and groups as the alerts show them, or `all`. A group and `all` refuse only HIGH and CRITICAL findings. A MEDIUM finding is refused only when its own name stands there. LOW is never refused.
+- `rules` takes names and groups as the alerts show them, or `all`. `web_shell_command` is a system command sent to a script, or a script that somebody just uploaded and now opens. A group and `all` refuse only HIGH and CRITICAL findings. A MEDIUM finding is refused only when its own name stands there. LOW is never refused.
 - The web server must be in `trusted_proxies`. Anybody else gets no decision. Keep the door on the computer itself or in your own network; it has no TLS and no password.
 - A refused visitor sees only a number. Find it with `1sec events search --text <number>`. The alert carries the same number as `request_id`.
 - A wrong name stops the start. `1sec config --validate` finds it before.
@@ -74,17 +75,25 @@ web_door:
   refuse_addresses: ["blocked", "198.51.100.0/24"]
   limits:
     - {path: "/login", requests: 20, per: "1m"}
+    - {path: "/api/*", requests: 600, per: "1m"}
+    - {path: "/api/*", requests: 100, per: "1m", by: "cookie:session"}   # each signed-in person
   deny:
     - {path: "/internal/*"}
     - {path: "/*", methods: ["TRACE", "DELETE"]}
     - {path: "/shop/*", user_agent: "oldbot"}
     - {path: "/*", header: "X-Debug: 1"}
+    - {path: "/admin/*", not_countries: ["CH", "DE"]}
+    - {path: "/login", larger_than_kb: 64}
+  ip_country_file: "/etc/1sec/ip-country.csv"                             # only for countries
 ```
 
 - **`refuse_addresses`**: `blocked` stands for every address that 1-SEC has blocked, for as long as the block lasts. A new or ended block counts after about two seconds. Add your own addresses and ranges beside it.
 - **`limits`** count the requests of each visitor to a page or folder, on all sites together. `per` is a time from `1s` to `24h` and begins with the first request. What comes after the number is refused until the time is over. An IPv6 network of the size /64 counts as one visitor. Visitors whose address is not known are never limited. 1-SEC counts 50,000 visitors at the same time; more are let in, and the status says so.
+- **`by`** counts each signed-in person, by a cookie (`cookie:session`) or a head line that your own sign-in sets (`header:X-User`). So people who share an address get a limit each, and one account on many addresses gets one. 1-SEC keeps no value, only a hash with a key that is new at each start. A visitor can invent such a value, so **the same path also needs a limit without `by`**, or the engine does not start. A request without the cookie counts for the address only. When such a limit is reached, the alert leads to no block of the address, because other people may use it.
+- **`countries` and `not_countries`** in `deny` refuse visitors from these countries, or from every other one. The [file with the countries of addresses](network-logs.md#visitors-from-countries-that-you-do-not-expect) is yours to download. **An address that the file does not know passes**, also one of your own network, and so does one in `enforcement.global_allow_list`. A VPN changes the country, and addresses move: get a new file now and then. The file is read at the start, and `1sec status` warns when it is older than 180 days.
+- **`larger_than_kb`** in `deny` looks at the length that a request names. Some requests name none; they pass unless you add `or_no_length: true`. nginx and Caddy need the line `X-Original-Content-Length` of the examples below. Traefik needs `forwardBody`, and Envoy a `max_request_bytes` above your number.
 - **`deny`** refuses a request that fits everything in one entry. `user_agent` is a part of the program name, `header` a name alone or a name with a part of its value. `methods` also looks at `X-HTTP-Method-Override`.
-- Addresses in `enforcement.global_allow_list` are never refused by the first two. `deny` counts for everybody.
+- Addresses in `enforcement.global_allow_list` are never refused by the first two. `deny` without a country counts for everybody.
 - A limit that is reached raises **one** alert for each visitor, `web_request_limit`, and again after ten minutes at the earliest. The other two write one event. All refusals of a visitor for the same reason in this time show the same number.
 - Many people can share one address, for example in an office. Look at your log before you choose a number.
 - nginx asks twice about a page that it passes on inside itself, for example with `try_files ... /index.php`. Write the double number there.
@@ -170,6 +179,8 @@ server {
     proxy_set_header Host $host;
     proxy_set_header X-Original-URI $request_uri;
     proxy_set_header X-Original-Method $request_method;
+    proxy_set_header X-Original-Content-Length $content_length;
+    proxy_set_header X-Original-Transfer-Encoding $http_transfer_encoding;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_connect_timeout 1s;
     proxy_read_timeout 1s;
@@ -190,6 +201,7 @@ shop.example {
   route {
     forward_auth 127.0.0.1:1790 {
       uri /ask/caddy
+      header_up X-Original-Content-Length {header.Content-Length}
       transport http {
         dial_timeout 1s
         response_header_timeout 1s
@@ -266,8 +278,10 @@ modules:
 ## What is checked without any setting
 
 - **Attack texts** in the address line, head lines, cookies, forms, JSON, GraphQL and XML: SQL, scripts, commands, files, LDAP, templates, server requests, packed Java, .NET, Ruby, PHP and Python objects, class names in JSON and YAML, prototype pollution, head lines in addresses, files from other servers, PHP options, ESI and hidden folders such as `/.git`. `User-Agent`, `Referer`, `Origin`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Api-Version` and the values of cookies are searched for all of them. Programs write all kinds of signs into the other head lines and into the names of cookies, so these are searched only for what has no harmless reading, such as `${jndi:`, `UNION SELECT` or a script tag.
+- **Requests that only fit one old hole** and that no visitor sends (`known_exploit`, `known_auth_bypass`): React Server Components, Next.js, SharePoint, Exchange (ProxyShell and ProxyNotShell), NetScaler and Citrix gateways. `known_exploit` and `known_auth_bypass` under `block` refuse them at the door. The detour of the Citrix hole from 2019 stands in the address itself, so its alert is an `injection_detected` that names the hole. Traefik cleans the address first, so it is not seen there. This is no replacement for updates.
 - **Files inside a form** that are not what they claim to be, or hide a script. Where the source could not carry every byte, only the search for scripts runs.
 - **Somebody who tries many pages** (`web_probing`, 30 missing pages in 30 seconds) **or many sign-ins** (`signin_refusals`, 20 refused ones in a minute) from one address. Change the numbers with `probe_missing_pages` and `probe_refused_signins` under `injection_shield`.
+- **Programs that search for holes** send thousands of attacks. The first ten from one address are alerts, and the tenth says that fewer follow. After that, for up to an hour, you hear only of another kind of attack, a higher severity or the first one that the site answered. All of them stay in the events: `1sec events search --type injection_detected --ip <address>`. Attacks from inside addresses are all told, because such an address can be your own proxy.
 - **GraphQL**, also inside ordinary web requests: depth, aliases, batches, guesses, loops between fragments, list sizes that multiply, repeated fields and very long queries. A query that is too deep to read to the end is reported as too deep. On a page whose name contains `graphql` or `gql`, a request that cannot be read counts as unsure at the door.
 - **Texts in answers** that a visitor should not see: database errors, program lines, lists of files, the PHP settings page and the account file of a server. Your application must send `response_body` in an `http_response` event for this.
 

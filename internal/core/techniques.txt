@@ -629,12 +629,16 @@ excessive_agency_privilege_delegation: AML.T0053
 excessive_agency_scope_violation: AML.T0053
 excessive_agency_tool_sprawl: AML.T0053
 input_partly_checked: -
+llm_answer_not_supported: -
+llm_harm_suspected: -
 llm_output_exfiltration: AML.T0077
 llm_output_signin_link: T1056.003, T1566.002
 llm_output_violation: AML.T0057
 llm_own_rule_matched: -
+llm_personal_data_suspected: -
 llm_prompt_sensitive_data: -
 llm_threat_detected: AML.T0051
+llm_topic_suspected: -
 llm_usage_limit_reached: AML.T0034
 message_orders_assistant: AML.T0051.001
 misinformation_dangerous_advice: -

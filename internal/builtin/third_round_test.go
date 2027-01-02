@@ -343,6 +343,14 @@ func TestThirdRoundWeb(t *testing.T) {
 		story("gateway memory", "CRITICAL known_exploit", req("http_request", "POST", "/p/u/doAuthentication.do", 200, fields{"body": "login"})),
 		story("gateway sign-in", "", req("http_request", "POST", "/p/u/doAuthentication.do", 200, fields{"body": "login=anna&passwd=x"})),
 
+		story("Exchange detour", "CRITICAL known_exploit", req("http_request", "GET", "/autodiscover/autodiscover.json", 200, fields{"query": "@shop.example/mapi/nspi/?&Email=autodiscover/autodiscover.json%3F@shop.example"})),
+		story("Exchange detour in one line", "HIGH known_exploit", req("http_request", "POST", "/autodiscover/autodiscover.json?a=b%40c.d%2Fpowershell%2F", 404, fields{})),
+		story("mail programs ask for their server", "", req("http_request", "GET", "/autodiscover/autodiscover.json", 200, fields{"query": "Email=ann%40shop.example&Protocol=EWS&RedirectCount=1"}),
+			req("http_request", "GET", "/autodiscover/autodiscover.json/v1.0/ann@shop.example", 200, fields{"query": "Protocol=ActiveSync"}), req("http_request", "POST", "/ews/exchange.asmx", 200, fields{}), req("http_request", "POST", "/mapi/nspi/?MailboxId=7d1a@shop.example", 200, fields{})),
+		story("Citrix detour", "HIGH injection_detected", req("http_request", "GET", "/vpn/../vpns/cfg/smb.conf", 200, fields{})),
+		story("Citrix detour in a head line", "HIGH known_exploit", req("http_request", "GET", "/vpns/portal/a.xml", 403, fields{"headers": fields{"NSC_USER": "../../../netscaler/portal/templates/a"}})),
+		story("Citrix pages", "", req("http_request", "GET", "/vpn/index.html", 200, fields{}), req("http_request", "GET", "/vpns/portal/homepage.html", 200, fields{"headers": fields{"NSC_USER": "ann"}}), req("http_request", "GET", "/vpn/js/rdx/core/lang/rdx_en.json", 200, fields{})),
+
 		story("inner address in another spelling", "CRITICAL ssrf_via_api", req("api_request", "POST", "/api/preview", 200, fields{"url_param": "url", "body": `{"url":"http://[::ffff:a9fe:a9fe]/latest/meta-data/"}`})),
 		story("server fetched its keys", "CRITICAL ssrf_via_api", req("api_response", "", "/api/preview", 200, fields{"upstream_url": "http://169.254.169.254/latest/meta-data/iam/"})),
 		story("preview of a public page", "", req("api_request", "POST", "/api/preview", 200, fields{"url_param": "url", "body": `{"url":"https://news.example/a"}`}), req("api_response", "", "/api/preview", 200, fields{"upstream_url": "https://news.example/a"})),

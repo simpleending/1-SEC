@@ -51,3 +51,37 @@ func TestAddressSet(t *testing.T) {
 		t.Error("no list")
 	}
 }
+
+func TestWebDoorRulesForPersonsPlacesAndSizes(t *testing.T) {
+	address := WebDoorLimit{Path: "/shop/*", Requests: 300, Per: "1m"}
+	for want, c := range map[string]WebDoorConfig{
+		"": {CountryFile: "x.csv", Limits: []WebDoorLimit{address, {Path: "/shop/a", Requests: 9, Per: "1m", By: "cookie:Sid"}, {Path: "/shop/*", Requests: 9, Per: "1m", By: "header:X-User"}, {Path: "/", Requests: 1, Per: "1m", By: "address"}},
+			Deny: []WebDoorDeny{{Path: "/admin/*", NotCountries: []string{"ch", "Germany"}}, {Path: "/*", Countries: []string{"KP"}}, {Path: "/*", LargerThanKB: 1, OrNoLength: true}}},
+		"can invent":         {Limits: []WebDoorLimit{{Path: "/shop/*", Requests: 9, Per: "1m", By: "cookie:sid"}, {Path: "/shop/a", Requests: 9, Per: "1m"}}},
+		"by must be":         {Limits: []WebDoorLimit{address, {Path: "/shop/*", Requests: 9, Per: "1m", By: "user"}}},
+		"or cookie:NAME":     {Limits: []WebDoorLimit{address, {Path: "/shop/*", Requests: 9, Per: "1m", By: "header: "}}},
+		"not a country":      {CountryFile: "x", Deny: []WebDoorDeny{{Path: "/", Countries: []string{"ZZ"}}}},
+		"ip_country_file":    {Deny: []WebDoorDeny{{Path: "/", Countries: []string{"CH"}}}},
+		"not both":           {CountryFile: "x", Deny: []WebDoorDeny{{Path: "/", Countries: []string{"CH"}, NotCountries: []string{"DE"}}}},
+		"or_no_length needs": {Deny: []WebDoorDeny{{Path: "/", OrNoLength: true}}},
+	} {
+		got, err := c.WithDefaults()
+		if want == "" {
+			if err != nil || strings.Join(got.Deny[0].NotCountries, " ") != "CH DE" || c.Deny[0].NotCountries[0] != "ch" {
+				t.Errorf("%v %+v", err, got.Deny)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", want, err)
+		}
+	}
+	only, never := WebDoorDeny{Path: "/*", NotCountries: []string{"CH"}}, WebDoorDeny{Path: "/*", Countries: []string{"KP"}}
+	event := NewSecurityEvent("web_door", "http_request", SeverityInfo, "")
+	event.Details = map[string]any{"path": "/a", "method": "GET"}
+	for country, want := range map[string][2]bool{"CH": {false, false}, "KP": {true, true}, "FR": {true, false}, "": {false, false}} {
+		if got := [2]bool{only.Fits(event, country), never.Fits(event, country)}; got != want {
+			t.Errorf("%q: %v", country, got)
+		}
+	}
+}

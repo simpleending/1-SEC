@@ -72,13 +72,13 @@ func TestAlertForAShortenedRequestOfTheDoor(t *testing.T) {
 	event.SourceIP, event.RequestID = "203.0.113.9", "00ff"
 	event.Details = map[string]any{"path": "/a", core.WebDoorMark: "late", core.RecordCut: true,
 		core.WebDoorFound: []any{map[string]any{"rule": "sqli_union", "group": "sqli", "severity": "HIGH", "field": "header referer"}, map[string]any{"rule": "graphql_depth", "group": "api", "severity": "HIGH"}}}
-	s.analyzeEvent(event)
+	s.analyzeEvent(event, nil)
 	got := alerts.GetAlerts(core.SeverityInfo, 10)
 	if len(got) != 1 || got[0].Severity != core.SeverityHigh || got[0].Metadata["request_id"] != "00ff" || !strings.Contains(got[0].Description, "may have reached the application") {
 		t.Errorf("%+v", got)
 	}
 	event.Details[core.WebDoorMark] = nil // nobody else may claim findings
-	s.analyzeEvent(event)
+	s.analyzeEvent(event, nil)
 	if n := len(alerts.GetAlerts(core.SeverityInfo, 10)); n != 1 {
 		t.Errorf("%d alerts", n)
 	}

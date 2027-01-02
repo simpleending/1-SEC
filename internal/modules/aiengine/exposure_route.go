@@ -154,6 +154,7 @@ type exposureBindings struct {
 	reserve      func(directAdvisoryRouteConfig) func(context.Context) bool
 	direct       func(directAdvisoryProfile, OpenRouterCredentialSource) directAdvisoryConnection
 	router       func(OpenRouterAdvisoryConfig, OpenRouterCredentialSource) *openRouterAdvisory
+	dataDir      string // for the count of paid questions when the key stands in a file
 }
 
 func NewExposureRoute(settings map[string]any, tenant string) *ExposureRoute {
@@ -165,7 +166,7 @@ func systemdBindings() exposureBindings {
 		return directAdvisoryConnection{profile: p, source: s, client: newDirectAdvisoryClient(p, nil)}
 	}, func(cfg OpenRouterAdvisoryConfig, s OpenRouterCredentialSource) *openRouterAdvisory {
 		return newOpenRouterAdvisory(cfg, s, nil, time.Now)
-	}}
+	}, ""}
 }
 func newExposureRoute(settings map[string]any, tenant string, b exposureBindings) *ExposureRoute {
 	m, ok := settings[string(exposurePurpose)].(map[string]any)

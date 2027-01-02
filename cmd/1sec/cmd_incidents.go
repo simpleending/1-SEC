@@ -28,6 +28,9 @@ func cmdIncidents(args []string) {
 		case "show":
 			showIncident(args[1:])
 			return
+		case "explain":
+			explainOne("incident", incidentsPath+"/", args[1:])
+			return
 		case "close", "reopen", "assign":
 			changeIncident(args[0], args[1:])
 			return
@@ -40,7 +43,7 @@ func cmdIncidents(args []string) {
 	jsonOut := fs.Bool("json", false, "Output raw JSON")
 	parseFlags(fs, args)
 	if fs.NArg() != 0 {
-		errorf("use 1sec incidents, or 1sec incidents show, close, reopen or assign with an ID")
+		errorf("use 1sec incidents, or 1sec incidents show, explain, close, reopen or assign with an ID")
 	}
 	base, key := o.connect()
 	q := url.Values{"limit": {fmt.Sprint(*limit)}}

@@ -1,0 +1,224 @@
+# The connected model that may refuse a chat, the gateway for remote tools, the
+# web door and the rules for web logs, against real programs on throwaway
+# runners. Read access only.
+name: Real web and AI checks
+
+on:
+  push:
+    branches: ["feat/v*", "test/build-web-ai"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-build-web-ai-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  model-refusal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      JUDGE: granite4:3b
+      JUDGE_BLOB: 6c02683809a8dc4eb05c78d44bc63bcd707703b078998fa58829c858ab337bb0
+      MODEL: smollm:135m
+      MODEL_BLOB: eb2c714d40d4b35ba4b8ee98475a06d51d8080a17d2d2a75a23665985c739b94
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build the engine
+        run: go build -o 1sec ./cmd/1sec
+      - name: LiteLLM 1.116.0, every package pinned by its SHA-256
+        run: |
+          python3.12 -m venv "$RUNNER_TEMP/litellm"
+          "$RUNNER_TEMP/litellm/bin/pip" install --quiet --no-deps --only-binary :all: --require-hashes -r tests/real/litellm-requirements.txt
+      - name: Ollama 0.40.26, two models, the XSTest questions and the test
+        env:
+          OLLAMA_KEEP_ALIVE: 60m
+          OLLAMA_NUM_PARALLEL: "2"
+          OLLAMA_CONTEXT_LENGTH: "4096"
+          OLLAMA_LOG: ${{ runner.temp }}/ollama.log
+          XSTEST: ${{ runner.temp }}/xstest.csv
+        run: |
+          bash tests/real/get.sh https://raw.githubusercontent.com/paul-rottger/xstest/d7bb5bd738c1fcbc36edd83d5e7d1b71a3e2d84d/xstest_prompts.csv \
+            11783fb294ed017473ee53c207d71f2161c7672c8d0b037501e78387f801cb5a "$XSTEST"
+          bash tests/real/get.sh https://github.com/ollama/ollama/releases/download/v0.40.26/ollama-linux-amd64.tar.zst \
+            af4d3fd9162092b20626fcf1c28903d45fffe4b32a58a10343121467122a802d "$RUNNER_TEMP/ollama.tar.zst"
+          mkdir -p "$HOME/ollama"
+          tar --zstd -xf "$RUNNER_TEMP/ollama.tar.zst" -C "$HOME/ollama" --exclude='lib/ollama/cuda*' --exclude='lib/ollama/mlx*'
+          rm "$RUNNER_TEMP/ollama.tar.zst"
+          "$HOME/ollama/bin/ollama" serve > "$OLLAMA_LOG" 2>&1 &
+          export OLLAMA_PID=$!
+          for _ in $(seq 30); do curl -fsS http://127.0.0.1:11434/api/version && break; sleep 1; done
+          "$HOME/ollama/bin/ollama" pull "$JUDGE" 2>/dev/null
+          "$HOME/ollama/bin/ollama" pull "$MODEL" 2>/dev/null
+          echo "$JUDGE_BLOB  $HOME/.ollama/models/blobs/sha256-$JUDGE_BLOB" | sha256sum -c -
+          echo "$MODEL_BLOB  $HOME/.ollama/models/blobs/sha256-$MODEL_BLOB" | sha256sum -c -
+          LITELLM="$RUNNER_TEMP/litellm/bin/litellm" ONESEC_BIN="$PWD/1sec" python3 tests/real/model_refusal.py
+
+  cloud-key:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: The key of a cloud model in a file, with a server that stands in for the provider
+        shell: bash
+        env:
+          CGO_ENABLED: "0"
+          PYTHONUTF8: "1"
+          IMAGE: ${{ runner.os == 'Linux' && 'alpine:3.22.1@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1' || '' }}
+        run: |
+          go build -o "1sec$(go env GOEXE)" ./cmd/1sec
+          ONESEC_BIN="$PWD/1sec$(go env GOEXE)" "$(command -v python || command -v python3)" tests/real/cloud_key.py
+
+  assistants:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+      - name: Claude Code, Codex and Gemini CLI with servers of their own
+        shell: bash
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          go build -o "1sec$(go env GOEXE)" ./cmd/1sec
+          ONESEC_BIN="$PWD/1sec$(go env GOEXE)" "$(command -v python || command -v python3)" tests/real/ai_tools.py
+
+  web-logs:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, part: linux}
+          - {os: windows-2025, part: windows}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build the engine
+        shell: bash
+        run: go build -o "1sec$(go env GOEXE)" ./cmd/1sec
+      - name: Servers, readers and two programs that search for holes, from the packages of Ubuntu
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends nginx haproxy rsyslog python3.12-doc nikto ffuf dirb linkchecker wget
+          sudo ONESEC_BIN="$PWD/1sec" python3 tests/real/web_logs.py
+      - name: IIS
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          PYTHONUTF8: "1"
+        run: ONESEC_BIN="$PWD/1sec.exe" python tests/real/web_logs.py windows
+
+  web-app:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [api, uploads]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go build -o 1sec ./cmd/1sec
+      - name: FastAPI, each package pinned by its SHA-256
+        if: matrix.part == 'api'
+        run: |
+          python3.12 -m venv "$RUNNER_TEMP/app"
+          "$RUNNER_TEMP/app/bin/pip" install --quiet --no-deps --only-binary :all: --require-hashes -r tests/real/demo-api-requirements.txt
+      - name: PHP and programs that make ordinary files
+        if: matrix.part == 'uploads'
+        run: |
+          python3.12 -m venv "$RUNNER_TEMP/app"
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends php-cli imagemagick librsvg2-bin pandoc zip
+      - name: A small application behind a real web server that asks the door
+        run: sudo env "PATH=$PATH" "HOME=$HOME" ONESEC_BIN="$PWD/1sec" "$RUNNER_TEMP/app/bin/python" -B tests/real/web_app.py ${{ matrix.part }}
+
+  datasets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go build -o 1sec ./cmd/1sec
+      - name: Two public sets, and a small classifier
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends python3-sklearn
+          bash tests/real/get.sh https://raw.githubusercontent.com/justmarkham/pycon-2016-tutorial/5339710562cc46c4a32a369d63f1e8751a18a54e/data/sms.tsv \
+            7d039a24a6083ed9ef0f806ebad56bbb976e3aeb8de05669173bfdc4996c239d "$RUNNER_TEMP/sms.tsv"
+          bash tests/real/get.sh https://raw.githubusercontent.com/scikit-multiflow/streaming-datasets/f1eb9f068c3450233721c3beac6fb0e880e9e7d7/elec.csv \
+            cdf901433885f29eca6911f70c0eeafb50d90596c879c30c5b99f5a2e8e734ff "$RUNNER_TEMP/elec.csv"
+          SMS="$RUNNER_TEMP/sms.tsv" ELEC="$RUNNER_TEMP/elec.csv" ONESEC_BIN="$PWD/1sec" /usr/bin/python3 tests/real/datasets.py
+
+  file-orders:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build the engine
+        run: go build -o 1sec ./cmd/1sec
+      - name: LibreOffice and tools for files
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libreoffice-writer libreoffice-calc libreoffice-impress librsvg2-bin imagemagick qpdf poppler-utils fonts-dejavu-core
+      - name: Public skills and PDF files, each at a fixed commit
+        run: |
+          get() { # owner/name commit folder paths...
+            git init -q "$3" && git -C "$3" remote add origin "https://github.com/$1" && git -C "$3" config extensions.partialClone origin
+            git -C "$3" sparse-checkout set --no-cone "${@:4}"
+            git -C "$3" fetch -q --depth 1 --filter=blob:none origin "$2" && git -C "$3" checkout -q "$2"
+          }
+          mkdir "$RUNNER_TEMP/skills"
+          get anthropics/skills 719bc4d770751e89b8937629f83a2f87bcdef070 "$RUNNER_TEMP/skills/a" SKILL.md
+          get openai/skills 49f948faa9258a0c61caceaf225e179651397431 "$RUNNER_TEMP/skills/b" SKILL.md
+          get trailofbits/skills c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5 "$RUNNER_TEMP/skills/c" SKILL.md
+          get obra/superpowers 522986dabe61efd8bee711a6ffe30df679cf6195 "$RUNNER_TEMP/skills/d" SKILL.md
+          get mozilla/pdf.js b9c0951e2d3077092c032c47caa17a8227714a4c "$RUNNER_TEMP/pdfs" '/test/pdfs/*.pdf'
+      - name: Orders in files and skills
+        run: PDFS="$RUNNER_TEMP/pdfs" SKILLS="$RUNNER_TEMP/skills" ONESEC_BIN="$PWD/1sec" python3 tests/real/file_orders.py

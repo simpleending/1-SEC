@@ -40,6 +40,9 @@ func optionalFileIssues(cfg *core.Config) (issues []string) {
 		if _, err := cfg.WebDoor.Judges(ready); err != nil {
 			issues = append(issues, err.Error())
 		}
+		if _, err := cfg.WebDoor.ReadCountries(); err != nil {
+			issues = append(issues, err.Error())
+		}
 	}
 	return issues
 }

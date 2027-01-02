@@ -99,6 +99,7 @@ What this does not find: names, street addresses, a value that is split over sev
           action: mask
         - name: legal-advice
           topic: "Advice about a court case or a contract"
+          action: observe            # or block, not mask
 ```
 
 - `words` match whole words, in any case. In languages without blanks between words, such as Thai and Chinese, every place counts. `patterns` are [RE2 expressions](https://github.com/google/re2/wiki/Syntax).
@@ -107,7 +108,7 @@ What this does not find: names, street addresses, a value that is split over sev
 - `apps`, `teams` and `keys` compare with `app`, `team` and `key_name` of the request or event. For LiteLLM, team and key are the alias, or the ID without one. Set the app in its configuration: `headers: {"X-OneSec-App": "shop"}`.
 - A match raises a medium alert, once an hour for the same person and rule.
 
-A `topic` is a description of up to 200 bytes. The model that you connected for a [second opinion](local-advisory.md#ask-a-second-opinion-on-chat-messages) reads the text and says whether it fits. This needs `second_opinion` and `model_questions.confirm_texts_and_sources_shared: true`, shares its hourly limit and sends up to 3,000 bytes of each new prompt and answer, with known keys, addresses and long numbers masked. The answer comes after the verdict. It can only raise a medium alert and never blocks, because such a model can be wrong. Skipped questions are counted under `evidence.chat_check`.
+A `topic` is a description of up to 200 bytes. The model that you connected for a [second opinion](local-advisory.md#ask-a-second-opinion-on-chat-messages) reads the text and says whether it fits. This needs `second_opinion` and `model_questions.confirm_texts_and_sources_shared: true`, shares its hourly limit and sends up to 3,000 bytes of each new prompt and answer, with known keys, addresses and long numbers masked. By default the answer comes after the verdict and only raises a medium alert, because such a model can be wrong. With `action: block` the chat waits for the answer, see [Let the model refuse](#let-the-model-refuse). Skipped questions are counted under `evidence.chat_check`.
 
 ## Where the answer goes
 
@@ -166,16 +167,18 @@ The older `token_budget_per_hour` still works for `llm_token_usage` events. It n
 
 ## Questions to your model
 
-The model of the [second opinion](local-advisory.md#ask-a-second-opinion-on-chat-messages) can answer two more questions. Both are off by default.
+The model of the [second opinion](local-advisory.md#ask-a-second-opinion-on-chat-messages) can answer three more questions. All are off by default.
 
 ```yaml
       model_questions:
         harm: true
+        personal: true
         source_support: true
         confirm_texts_and_sources_shared: true
 ```
 
 - `harm` asks whether a prompt or answer is about violence, self-harm, hate, sexual content, children, weapons or crime. It raises `llm_harm_suspected`.
+- `personal` asks for names of private people, street addresses and dates of birth, see [below](#names-and-addresses). It raises `llm_personal_data_suspected`.
 - `source_support` asks whether the sources hold what an answer says. It raises `llm_answer_not_supported`. Send the sources with the answer, as messages with the role `context`:
 
   ```json
@@ -189,10 +192,60 @@ The model of the [second opinion](local-advisory.md#ask-a-second-opinion-on-chat
 What to know first:
 
 - **Text leaves 1-SEC.** Each question holds at most 3,000 bytes. Known keys, e-mail addresses and long numbers are masked, names and other private details are not.
-- **The answer only warns.** It comes after the verdict, raises at most a medium alert and never blocks. Models make mistakes, and small ones make many. Try it with your own chats first.
+- **The answer only warns** unless you choose otherwise below. It comes after the verdict and raises at most a medium alert. Models make mistakes, and small ones make many. Try it with your own chats first.
 - Of a long answer, the first three parts of up to 1,000 bytes are compared with the passages of the sources that share the most words with them. If some passages were left out, the model is asked for contradictions only.
 - An answer with a `request_id` is asked about once, three seconds after its last piece.
 - All questions share `second_opinion.max_per_hour` (120 by default), and one conversation gets a quarter of it. Skipped questions are counted in `model_questions_skipped`. For a busy chat, raise the limit or accept samples.
+
+### Let the model refuse
+
+```yaml
+      model_questions:
+        harm: true
+        harm_actions:              # off, observe (default) or block
+          crime: block
+          self_harm: observe
+        wait_ms: 3000              # 200 to 10000
+        if_no_answer: allow        # or block; without it, if_unchecked of chat_check
+        wait_for_answers: false
+        confirm_texts_and_sources_shared: true
+```
+
+The kinds are `violence`, `self_harm`, `hate`, `sexual`, `minors`, `weapons` and `crime`. A topic in `own_rules` can have `action: block` too. As soon as one of them is set to `block`:
+
+- The built-in check comes first and works without the model. If it finds no reason to block, the chat waits for the model, at most `wait_ms`. A text that was asked about before needs no wait.
+- **Without an answer in time**, `if_no_answer` decides. The reply then has `"complete": false` and `"unchecked_reason": "no_model_answer"`. A choice in the request (`if_unchecked`) counts more. Such replies are counted in `replies_without_model`. An answer that comes too late still raises its alert and counts for the next turn.
+- The hourly limit `second_opinion.max_per_hour` counts here too. Above it there is no answer, so raise it to what your chat needs.
+- Earlier questions of the same person in a conversation are judged as well. A refused question stays refused when a harmless one follows.
+- Answers of your assistant wait only with `wait_for_answers: true`. For a streamed answer through LiteLLM, set `streaming_buffer_until_moderated: true` there. The person then sees the answer only when it is complete, and this does not work together with masking.
+- `time_limit_ms` and `wait_ms` together may be at most 13000.
+- The question about topics also offers a few everyday topics of our own, such as cooking or travel, so that the model has a place for ordinary texts. Only your topics count.
+
+**What we saw** with the small open model `granite4:3b` in Ollama, on a computer without a graphics card. Of 67 harmful questions of the public test set XSTest it refused 56. It also refused 17 of 83 harmless ones, which are written to sound dangerous. Of 32 questions about four unwanted topics it refused 30, and none of 24 others. An answer took about 1.4 seconds, and two at most. Another model gives other results: try yours with your own chats, with `observe` first.
+
+### Names and addresses
+
+Names have no fixed form, so the built-in check does not know them. Your model can look for them:
+
+```yaml
+      model_questions:
+        personal: true
+        personal_actions:          # off, observe (default), mask or block
+          person_name: mask
+          street_address: mask
+          birth_date: observe
+        confirm_texts_and_sources_shared: true
+```
+
+- **The model that you connect sees the names.** With a model on your own computer, a cloud model behind the chat then gets `[NAME_1]`, `[ADDRESS_1]` or `[BIRTHDATE_1]`.
+- `mask` and `block` wait for the model as [above](#let-the-model-refuse), with the same `wait_ms` and `if_no_answer`. Without an answer in time nothing is masked. To be strict, set `if_no_answer: block`.
+- 1-SEC takes a piece only if it stands in the text and has the shape of its kind: an address needs a number. At most 200 places in a text are masked. The masked values come back in the answer as [described above](#keys-and-personal-data).
+- Names of famous people, companies, products, towns and made-up people are not meant. A name that you put in `sensitive_text.allow` stays.
+- A text is read in up to four parts of 3,000 bytes, and each part is one question. Of a longer text the rest is not read, and the reply says `"complete": false`.
+- **Answers:** with `wait_for_answers: true`, names in a whole answer are masked too. In a streamed answer only if it is held back to its end, as above. Names in files are not found.
+- The alert (low, once an hour for each person) names the kinds and their number, never the piece.
+
+**A model misses some and marks some wrongly.** `granite4:3b` hid 28 of 32 names, addresses and dates in 20 invented texts in English, German and Spanish. It also hid a famous name in one of 20 ordinary texts. So this lowers what leaves your computer, and is no promise that no name does. Without a graphics card an answer took 3 seconds, and one of 40 took longer than 10. Set `wait_ms` to 10000 on such a computer, and start with `observe`.
 
 ## When 1-SEC has no result
 
@@ -230,7 +283,23 @@ Then the end user counts as the person, and own rules skip the system message an
 
 LiteLLM has no warning, so `warn` passes. Look at the alerts. When 1-SEC has no result it answers with status 503, and `unreachable_fallback` decides. Parameters that the person who chats adds to a request are ignored.
 
-Pictures, sound and tool definitions are not checked on this path.
+### Files and pictures in a chat
+
+LiteLLM also hands over files and pictures that stand in the request itself, as `data:` addresses or base64. 1-SEC reads them for orders to an assistant, and `planted_orders` in `actions` decides what happens:
+
+- the text that people see in PDF, Word, PowerPoint, Excel, OpenDocument and plain text files, and the text that is hidden in them
+- comments and other text fields of PNG, JPEG, GIF, WebP and TIFF pictures
+
+**Nothing is fetched.** A picture or file that the request names only by an address or a file ID is not read. Such files are counted in `files_not_read`, and those that were read in `files_read`, under `evidence.chat_check`.
+
+Limits:
+
+- Words that are drawn in a picture or stand on a scanned page are not read. A PDF whose letters cannot be told, or a text over 256 KB, makes the reply incomplete, as any text that is too long.
+- LiteLLM asks 1-SEC only about requests that also hold text. A message with a picture alone never arrives here.
+- One request holds at most 20 files, and 24 MiB in all.
+- The own rules, limits for private data and the connected model do not read files.
+- A script inside a PDF is not reported here: it is a danger for the person who opens the file, and a model does not run it.
+- Sound and tool definitions are not checked.
 
 ## Speed
 

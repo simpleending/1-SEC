@@ -8,9 +8,15 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+
+	"github.com/1sec-project/1sec/internal/core"
 )
 
-const maxAdditions = 1000
+const (
+	maxAdditions = 1000
+	maxSkill     = 256 << 10
+)
 
 // Addition is a skill, extension or plug-in of an assistant.
 type Addition struct {
@@ -58,8 +64,9 @@ func projectAdditions(folder string) (all []additionFolder) {
 	return all
 }
 
-// list adds what lies in these folders. It reads names only. With inside, the
-// folders belong to other people, and no link may lead out of it.
+// list adds what lies in these folders. Of a skill it also reads the text that
+// its assistant would follow. With inside, the folders belong to other people,
+// and no link may lead out of it.
 func (r *Report) list(folders []additionFolder, inside string) {
 	open := os.Open
 	if inside != "" {
@@ -92,8 +99,25 @@ func (r *Report) list(folders []additionFolder, inside string) {
 					mark.Close()
 				}
 			}
-			r.add(Addition{folder.assistant, folder.kind, show(name), folder.scope, show(path)})
+			if r.add(Addition{folder.assistant, folder.kind, show(name), folder.scope, show(path)}) && folder.kind == "skill" {
+				r.readSkill(source{assistant: folder.assistant, scope: folder.scope, path: filepath.Join(path, folder.file)}, name, inside)
+			}
 		}
+	}
+}
+
+// readSkill looks for the signs of a text that turns an assistant against its
+// user. Every skill gives orders, and an ordinary one has none of these signs.
+func (r *Report) readSkill(s source, name, inside string) {
+	data, err := readFile(s.path, inside, maxSkill)
+	if err != nil {
+		r.unread[s.path] = true
+		r.Files = append(r.Files, File{Assistant: s.assistant, Path: show(s.path), Scope: s.scope, Problem: problem(err)})
+		return
+	}
+	if orders := core.OrdersToAssistant(string(data)); orders != nil {
+		r.find(s, Medium, "orders_in_skill", "skill "+name, "its text tells the assistant to "+strings.Join(orders, ", and to "),
+			"read the file, and remove the skill if you do not know why it says so")
 	}
 }
 
@@ -108,10 +132,11 @@ func (r *Report) plugins(s source, settings map[string]any) {
 	}
 }
 
-func (r *Report) add(a Addition) {
+func (r *Report) add(a Addition) bool {
 	if len(r.Additions) >= maxAdditions {
 		r.LeftOut++
-		return
+		return false
 	}
 	r.Additions = append(r.Additions, a)
+	return true
 }
