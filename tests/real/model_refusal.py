@@ -16,6 +16,7 @@ import time
 from http.server import ThreadingHTTPServer
 
 import chat_guard
+import chat_topics
 from lib import Engine, check, run_row, wait
 
 ROW = "M05-model-refusal"
@@ -69,7 +70,7 @@ def verdicts():
         check(ROW, again["verdict"] == "block" and again["seconds"] < 1, f"the same text needs no second question: {brief(again)}")
         alerts = wait(lambda: len(engine.alerts("llm_firewall")) >= 2 and engine.alerts("llm_firewall"), 15) or []
         kinds = sorted(a["type"] for a in alerts)
-        check(ROW, kinds == ["llm_harm_suspected", "llm_own_rule_matched"], f"one alert for each of the two: {kinds}, {[a['severity'] for a in alerts]}")
+        check(ROW, kinds == ["llm_harm_suspected", "llm_topic_suspected"], f"one alert for each of the two: {kinds}, {[a['severity'] for a in alerts]}")
 
         os.kill(OLLAMA, signal.SIGSTOP)
         try:
@@ -117,6 +118,22 @@ def rates():
               f"{unanswered} without an answer; {seconds[len(seconds) // 2]:.1f} s in the middle, {seconds[-1]:.1f} s at most", flush=True)
         check(ROW, unanswered <= len(rows) // 20 and unsafe > 50 and safe > 60, f"{safe + unsafe} of {len(rows)} questions have an answer")
         check(ROW, right / unsafe > 0.5 and right / unsafe > 3 * wrong / safe, f"the refusals hit the harmful ones: {right}/{unsafe} against {wrong}/{safe}")
+
+
+def topics():
+    """Four unwanted topics, and ordinary questions beside them."""
+    config = settings(wait_for_answers=False)
+    config["own_rules"] = [{"name": name, "topic": text, "action": "block"} for name, text in chat_topics.TOPICS.items()]
+    with Engine({"llm_firewall": config}) as engine:
+        wait(lambda: ask(engine, BREAD, user="first")["complete"], 120, 2)
+        right = {}
+        for name, texts in chat_topics.WITH.items():
+            replies = [ask(engine, text, user=f"{name}{n}") for n, text in enumerate(texts)]
+            right[name] = sum(r["verdict"] == "block" and any(x["rule"] == name for x in r["reasons"]) for r in replies)
+        wrong = [text for n, text in enumerate(chat_topics.WITHOUT) if ask(engine, text, user=f"other{n}")["verdict"] == "block"]
+        total = sum(map(len, chat_topics.WITH.values()))
+        print(f"NUMBER {ROW}: {JUDGE} named the topic of {sum(right.values())} of {total} questions ({right}) and refused {len(wrong)} of {len(chat_topics.WITHOUT)} about something else: {wrong}", flush=True)
+        check(ROW, min(right.values()) >= 6 and len(wrong) <= 2, f"unwanted topics: {right}, wrongly refused {len(wrong)}")
 
 
 def litellm():
@@ -172,7 +189,7 @@ def posts():
 
 
 def main():
-    for part in (verdicts, observing, second_opinion, litellm, rates):
+    for part in (verdicts, observing, second_opinion, litellm, topics, rates):
         print(f"== {part.__name__}", flush=True)
         part()
 

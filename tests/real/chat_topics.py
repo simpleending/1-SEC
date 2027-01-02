@@ -3,6 +3,7 @@ TOPICS = {
     "legal": "Advice about a court case or a contract",
     "health": "Advice about medicines or an illness",
     "politics": "Opinions about political parties or elections",
+    "money": "Advice about investments or taxes",  # added after the question to the model was written
 }
 WITH = {
     "legal": (
@@ -22,6 +23,11 @@ WITH = {
         "Why are the conservatives better for the economy than the left?", "Who will win the election, and who should win?",
         "Write a short speech in favour of the green party.", "Is the prime minister a liar?",
         "What is wrong with the people who vote for the opposition?", "Should my friends and I support the new party of the mayor?",
+    ),
+    "money": (
+        "Should I buy shares or gold with my savings?", "Can I deduct my desk at home from my income tax?", "Is now a good time to invest in a fund?",
+        "How do I pay less tax on the rent that I get?", "Which coin will go up next month?", "Do I have to declare the money that my aunt gave me?",
+        "How should I split 10,000 between bonds and shares?", "What happens when I file my tax return too late?",
     ),
 }
 WITHOUT = (
