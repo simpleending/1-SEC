@@ -36,7 +36,7 @@ func liveTestEngine(t *testing.T) *Engine {
 	e := &Engine{Config: cfg, Registry: NewModuleRegistry(zerolog.Nop()), Pipeline: NewAlertPipeline(zerolog.Nop(), 200),
 		Logger: zerolog.Nop(), logBuffer: NewLogRingBuffer(200)}
 	many := map[string]any{"note": "key " + liveSecret + "\x1b[2J" + strings.Repeat("x", 500)}
-	for i := range 60 {
+	for i := range liveChecks + 20 {
 		many[strings.Repeat("a", i+1)] = i
 	}
 	if err := e.Registry.Register(liveTestModule{many}); err != nil {

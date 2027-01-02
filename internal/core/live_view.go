@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	liveChecks      = 40  // values shown per module or part
+	liveChecks      = 100 // values shown per module or part; the hosted dashboard refuses more
 	liveText        = 200 // characters per value, title or log message
 	liveAlerts      = 50
 	liveLogs        = 100
