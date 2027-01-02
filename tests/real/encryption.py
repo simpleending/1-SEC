@@ -13,6 +13,7 @@ import json
 import os
 import platform
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -321,6 +322,71 @@ def decoys():
         check("no changed decoy is forgotten", len(changed) == 2 or code and len(changed) == 1, f"exit {code}, {changed}")
 
 
+def notes():
+    """The same readme in fifty folders is ordinary. The same demand in five is not."""
+    with Room(files=20) as room:
+        folders = [os.path.join(room.docs, f"project{n:02}") for n in range(50)]
+        for folder in folders:
+            os.mkdir(folder)
+            with open(os.path.join(folder, "README.txt"), "w") as f:
+                f.write("How to use this folder\n\nPut the signed files here. Send a mail to the office when you are done.\nFiles older than a year are deleted. Ask Anna if you need one back.\n")
+        time.sleep(12)
+        check("the same readme in fifty folders stays quiet", not room.alerts(), [a["description"] for a in room.alerts()])
+        for folder in folders[:5]:
+            with open(os.path.join(folder, "open_me.txt"), "w") as f:
+                f.write("Your files were encrypted and copied.\nTo get them back you must pay 2 bitcoin.\nIf you do not pay in three days, we publish your data.\n")
+        wait(room.alerts, 30)
+        time.sleep(5)
+        found = room.alerts()
+        check("a demand in five folders gives one alert", len(found) == 1 and found[0]["type"] == "ransom_note" and found[0]["severity"] == "HIGH" and "open_me.txt" in found[0]["description"],
+              [(a["type"], a["severity"], a["description"]) for a in found] or room.status())
+
+
+def windows_share():
+    """Files that another computer encrypts over a real Windows share, known from record 5145."""
+    guid = "/subcategory:{0CCE9244-69AE-11D9-BED3-505054503030}"
+    sh("auditpol", "/set", guid, "/success:enable")
+    user = os.environ["USERNAME"].lower()
+    here = socket.gethostbyname(socket.gethostname())  # 1-SEC leaves out what comes from 127.0.0.1
+    sources = {"collectors": {"enabled": True, "sources": [{"type": "windows_events", "groups": ["shares"]}]}}
+    for way in ("replaced", "renamed"):
+        top = os.path.realpath(tempfile.mkdtemp(prefix="share-"))
+        root, name = os.path.join(top, "encryption-share"), "onesec" + way
+        docs, mark = os.path.join(root, "documents"), "mark"
+        make_documents(docs, 60)
+        open(os.path.join(root, mark), "w").close()
+        sh("powershell", "-NoProfile", "-Command", f"New-SmbShare -Name {name} -Path '{top}' -FullAccess Everyone | Out-Null")
+        there = rf"\\{here}\{name}\encryption-share\documents"
+        # Windows does not log the new name of a renamed file, so there the content must say it.
+        settings = {"canary_state_file": os.path.join(top, "canaries.json")} | ({"watch_documents": [docs]} if way == "renamed" else {})
+        try:
+            with Engine({MODULE: settings}, extra=sources) as engine:
+                if way == "renamed" and not wait(lambda: engine.evidence(MODULE)["documents"]["folders"][0]["state"] in ("live", "compared"), 60):
+                    raise RuntimeError("the folder was not learned")
+                time.sleep(5)
+                shutil.copytree(os.path.join(there, "team0"), os.path.join(there, "copy"))
+                seen = wait(lambda: (lambda s: s if s and s["changes"] >= 10 else None)(engine.evidence(MODULE).get("shares")), 20)
+                time.sleep(5)
+                check(f"{way}: a folder copied on the share stays quiet", seen and not engine.alerts(MODULE), f"{seen}, {[a['description'] for a in engine.alerts(MODULE)]}")
+                if way == "renamed":
+                    sh(sys.executable, os.path.abspath(__file__), "--scramble", there, mark)
+                else:
+                    for base, _, files in os.walk(there):
+                        for file in files:
+                            with open(os.path.join(base, file + ".k7x2q"), "wb") as f:
+                                f.write(os.urandom(9000))
+                            os.remove(os.path.join(base, file))
+                wait(lambda: engine.alerts(MODULE), 40)
+                time.sleep(8)
+                found = engine.alerts(MODULE)
+                check(f"{way}: one alert with address and user", len(found) == 1 and f"user {user} at {here}" in found[0]["description"],
+                      [(a["type"], a["severity"], a["description"]) for a in found] or engine.evidence(MODULE))
+        finally:
+            sh("powershell", "-NoProfile", "-Command", f"Remove-SmbShare -Name {name} -Force", check_exit=False)
+            shutil.rmtree(top, ignore_errors=True)
+    sh("auditpol", "/set", guid, "/success:disable")
+
+
 def share():
     """A real Samba server with full_audit, and smbclient as the other computer."""
     sh("apt-get", "install", "-y", "-qq", "samba", "smbclient", "rsyslog", env=dict(os.environ, DEBIAN_FRONTEND="noninteractive"))
@@ -407,7 +473,7 @@ def main():
     if "--quiet-only" not in sys.argv:
         if os.environ.get("GITHUB_ACTIONS") != "true":
             sys.exit("This test encrypts files of its own. It runs only on a throwaway GitHub machine. Use --quiet-only here.")
-        parts += [absent, told, decoys] + ([stopped] if NAMED else []) + ([share, backups] if SYSTEM == "Linux" else [])
+        parts += [absent, told, decoys, notes] + ([stopped] if NAMED else []) + ({"Linux": [share, backups], "Windows": [windows_share]}.get(SYSTEM) or [])
 
     def body():
         for part in parts:

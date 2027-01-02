@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"crypto/md5"
 	"crypto/sha256"
 	"fmt"
 	"os"
@@ -107,7 +108,7 @@ func TestFullQueueIsCounted(t *testing.T) {
 func TestKnownFilesAfterARestartWithout(t *testing.T) {
 	w := New()
 	w.known = &knownFiles{}
-	if err := w.startKnownFiles(nil); err != nil || w.known != nil {
+	if err := w.startKnownFiles(nil, false); err != nil || w.known != nil {
 		t.Fatal("the old lists stayed", err)
 	}
 	if ValidateKnownFiles(map[string]interface{}{"known_bad_files": map[string]interface{}{"lists": []interface{}{filepath.Join(t.TempDir(), "none")}}}) == nil {
@@ -120,7 +121,7 @@ func TestKnownFilesAfterARestartWithout(t *testing.T) {
 
 func newKnownFilesForTest(checker *knownbad.Checker, report func(knownFileJob, knownbad.Result)) *knownFiles {
 	k := &knownFiles{checker: checker, report: report}
-	k.seen, _ = lru.New[string, knownFileState](10)
+	k.seen, _ = lru.New[string, harmlessFile](10)
 	return k
 }
 
@@ -241,4 +242,110 @@ func TestOnlyTheProgramOfThisFile(t *testing.T) {
 			t.Errorf("%q runs from a text file", number)
 		}
 	}
+}
+
+type feedForTest map[string]core.ListedFile
+
+func (f feedForTest) HasChecksums() bool { return len(f) > 0 }
+func (f feedForTest) ListedFile(sums []string) (core.ListedFile, bool) {
+	for _, sum := range sums {
+		if l, found := f[sum]; found {
+			return l, true
+		}
+	}
+	return core.ListedFile{}, false
+}
+
+// A feed can list a file by any checksum, also after the file was read. It only
+// tells: no policy may stop or move something because of it.
+func TestFileOnAThreatFeed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "program")
+	if err := os.WriteFile(path, []byte("harmless stand-in"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cp := makeCapturingPipeline()
+	w := New()
+	w.pipeline, w.ctx = cp.pipeline, t.Context()
+	if err := w.startKnownFiles(nil, true); err != nil {
+		t.Fatal(err)
+	}
+	event := core.NewSecurityEvent(ModuleName, "process_start", core.SeverityInfo, "started")
+	w.known.ask(event, path, path)
+	if s := w.known.snapshot(); s.Checked != 0 || !s.Feeds {
+		t.Fatalf("read without a feed: %+v", s)
+	}
+	job := knownFileJob{event: event, path: path, open: path, own: true}
+	feed := feedForTest{}
+	t.Cleanup(core.OfferFileFeeds(feed))
+	w.known.check(t.Context(), job)
+	if cp.count() != 0 {
+		t.Fatal("told without a match")
+	}
+	feed[fmt.Sprintf("%x", md5.Sum([]byte("harmless stand-in")))] = core.ListedFile{Feed: "lists.example", Dated: time.Now()}
+	w.known.check(t.Context(), job) // not read again
+	alerts := cp.alerts
+	if len(alerts) != 1 || alerts[0].Severity != core.SeverityHigh || !alerts[0].ObservationOnly || !strings.Contains(alerts[0].Description, "lists.example") ||
+		alerts[0].Metadata["sha256"] != fmt.Sprintf("%x", sha256.Sum256([]byte("harmless stand-in"))) {
+		t.Fatalf("%+v", alerts)
+	}
+	if s := w.known.snapshot(); s.Checked != 1 || s.Found != 1 {
+		t.Fatalf("%+v", s)
+	}
+}
+
+func TestChangedListIsReadWithoutARestart(t *testing.T) {
+	dir := t.TempDir()
+	list, path := filepath.Join(dir, "list"), filepath.Join(dir, "file")
+	write := func(path, text string) {
+		t.Helper()
+		if err := os.WriteFile(path+".new", []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(path+".new", path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	line := func(text string) string { return fmt.Sprintf("%x\n", sha256.Sum256([]byte(text))) }
+	write(list, line("other"))
+	write(path, "evil")
+	cfg := knownbad.Config{Lists: []string{list}}
+	checker, err := knownbad.Open(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, unread := 0, 0
+	k := newKnownFilesForTest(checker, func(knownFileJob, knownbad.Result) { found++ })
+	k.cfg, k.unread = cfg, func(string) { unread++ }
+	k.loaded = listMarks(cfg)
+	k.looked = k.loaded
+	look := func(wantFound, wantUnread int) {
+		t.Helper()
+		k.check(t.Context(), knownFileJob{event: &core.SecurityEvent{}, path: path, open: path})
+		if found != wantFound || unread != wantUnread {
+			t.Fatalf("found %d, unread %d: %+v", found, unread, k.snapshot())
+		}
+	}
+	k.reread()
+	look(0, 0)
+	write(list, line("other")+line("evil"))
+	k.reread() // it may still be written
+	look(0, 0)
+	k.reread()
+	look(1, 0)
+	write(list, "broken\n")
+	for range 4 {
+		k.reread()
+	}
+	look(2, 1)
+	if err := os.Remove(list); err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		k.reread()
+	}
+	look(3, 2)
+	write(list, line("other"))
+	k.reread()
+	k.reread()
+	look(3, 2)
 }

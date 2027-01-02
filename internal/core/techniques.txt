@@ -540,6 +540,7 @@ hidden_process: T1014
 kernel_module_loaded: T1547.006
 kernel_module_open_folder: T1014, T1547.006
 kernel_program_loaded: T1014
+known_files_unread: -
 known_malicious_file: T1204.002
 library_path_hijack: T1574.006
 log_cleared: T1685.005

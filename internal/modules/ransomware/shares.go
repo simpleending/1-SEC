@@ -195,7 +195,8 @@ func (i *Interceptor) checkShareFile(event *core.SecurityEvent) bool {
 	}
 	key := fmt.Sprintf("%q", client)
 	// Windows reports an access, not what became of the file. One program that
-	// touches both report.docx and report.docx.k7x2q has replaced it.
+	// touches both report.docx and report.docx.k7x2q has replaced it. A rename
+	// names only report.docx, so that is left to watch_documents.
 	ending := strings.ToLower(pathExtension(path))
 	judge := i.shares.endings.deleted
 	if isRansomwareExtension(path) || strangeEnding(ending) {

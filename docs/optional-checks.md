@@ -44,9 +44,13 @@ modules:
         yara_rules: ["/etc/1sec/own.yar"]     # needs yara_program
 ```
 
-The engine compares each started program, each changed file in the watched folders, and each hash that your other tools report. A list has one SHA-256, SHA-1 or MD5 hash on each line and an optional name. The ClamAV forms `hash:size:name` work too. Up to 5 million hashes are read. The engine downloads nothing, so keep the lists up to date yourself and restart the engine after a change.
+The engine compares each started program, each changed file in the watched folders, and each hash that your other tools report. A list has one SHA-256, SHA-1 or MD5 hash on each line and an optional name. The ClamAV forms `hash:size:name` work too. Up to 5 million hashes are read. Keep the lists up to date yourself: for these settings the engine downloads nothing. It notices a changed list within about a minute, without a restart. Write the new list under another name and then rename it. If it cannot be used, a low alert says why, and the last good lists stay in use.
+
+The checksums in your [threat feeds](#match-threat-feeds) count too, also those that the engine downloads. This works without `known_bad_files`, but it needs `process_monitor: true`, as every check of started programs does.
 
 - A listed file raises a critical alert. A YARA match raises a high alert, because rules can be wrong.
+- A file on a threat feed raises a high alert, or a medium one if the feed is older than `stale_after_hours`. It is never stopped or moved, because others wrote the list. If an unchanged file of your system is listed, you get only a note, because then the list is probably wrong. An entry whose end date has passed does not count.
+- A program that already runs when you add its hash is compared at its next start.
 - The program has already started when the engine reads its file. By itself this check only reports.
 - A harmless file is read again only when it changes. A change is noticed also when a program sets the time of the file back. `GET /api/v1/modules` shows how many files were checked, found, skipped and failed.
 - A hash finds only exact copies. One changed byte makes another hash.
@@ -72,7 +76,7 @@ enforcement:
 - Just before the move, the engine opens the file again and compares its identity and checksum. It follows no links and leaves a file that has more than one name. A changed file stays.
 - It never moves files in system folders such as `/usr` (except `/usr/local`), `/etc` and `C:\Windows`, files that a Linux or Homebrew package owns, or files that Microsoft or Apple signed. Replace those with the package manager or a system repair.
 - It stops a program only on Linux and Windows, and only when it can prove that this exact run uses the checked file. A script is not such a program: only its file moves.
-- Files go to `/var/lib/1sec/quarantine`, or `C:\ProgramData\1sec\quarantine`. On another drive the engine makes a checked copy and then removes the file. You can undo a move while the engine runs (`POST /api/v1/enforce/rollback/` with the id of the record); after a restart, move the file back by hand with the path in the record. As long as the hash is on your list, a file that comes back to a watched folder is moved again, and the list is read only at the start. So switch the policy off first (`POST /api/v1/enforce/policies/runtime_watcher/disable`), undo the move, take the hash off the list, and then restart.
+- Files go to `/var/lib/1sec/quarantine`, or `C:\ProgramData\1sec\quarantine`. On another drive the engine makes a checked copy and then removes the file. You can undo a move while the engine runs (`POST /api/v1/enforce/rollback/` with the id of the record); after a restart, move the file back by hand with the path in the record. As long as the hash is on your list, a file that comes back to a watched folder is moved again. So take the hash off the list, wait until `lists_read_at` under `known_bad_files` in `GET /api/v1/modules` is newer, and then undo the move.
 
 ## Match threat feeds
 
@@ -118,7 +122,7 @@ A plain list has one entry per line:
 
 Lines of another kind are counted as unsupported. If more than one line in ten is unusable, the list is refused. Names that everybody uses, such as `google.com`, and very wide ranges are never used, also not from STIX. The engine also leaves out loopback, multicast and broadcast addresses, which every hosts file has. Private addresses such as `192.168.0.0/16` are left out of downloaded lists, but used from your own files, because you may list one on purpose. The status (`GET /api/v1/modules`) counts what was left out and why, as `LeftOutNoComputer`, `LeftOutPrivate` and `LeftOutCommon`. From STIX, the engine uses indicators with an exact comparison of an address, a name or a checksum, also several that are joined with OR, and counts the rest as unsupported.
 
-Fingerprints, certificates and files need the logs of Suricata or Zeek ([Read firewall and network logs](network-logs.md)). Names are compared in DNS lookups, in connections that name the server, and in the TLS and web records of Suricata and Zeek.
+Fingerprints, certificates and files on the network need the logs of Suricata or Zeek ([Read firewall and network logs](network-logs.md)). Checksums are also compared with [the programs that start here](#look-for-known-malicious-files). Names are compared in DNS lookups, in connections that name the server, and in the TLS and web records of Suricata and Zeek.
 
 - A name, address, certificate or file raises a high alert. A JA3 or JA4 match raises a medium alert, because harmless programs can have the same fingerprint. A file that somebody on the internet sends to you also raises a medium alert.
 - A name in a request from the internet to your own server is not compared, because the visitor can write any name.
@@ -645,9 +649,9 @@ full_audit:failure = none
 full_audit:facility = local5
 ```
 
-- **Windows:** event 5145 from the event log reader, if you named its group `shares`. Windows writes this event only when the policy "Audit Detailed File Share" is on.
+- **Windows:** event 5145 from the event log reader, if you named its group `shares`. Windows writes this event only when the policy "Audit Detailed File Share" is on. It does not say the new name of a renamed file. So also name the folder of the share in `watch_documents`, or an attack that renames the files is missed.
 
-An alert is raised when one user at one address gives three files the ending of a known ransomware family, or replaces ten files by files with another unknown ending. If files keep their names, only `watch_documents` on the file server can see it. Then that alert also names the address and the user.
+An alert is raised when one user at one address gives three files the ending of a known ransomware family, or replaces ten files by files with another unknown ending. If files keep their names, or are renamed on a Windows server, only `watch_documents` on the file server can see it. Then that alert also names the address and the user.
 
 ```yaml
 modules:

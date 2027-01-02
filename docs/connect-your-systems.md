@@ -311,7 +311,7 @@ Use one `windows_events` source, and remove a `windows_signins` source, because 
 | `shares` | Files written over the network (5145). Not read unless you name it, because a file server writes very many | "Audit Detailed File Share" |
 
 - **Rights:** the Security log needs administrator rights. Without them the other logs are still read, and `1sec status` says `no rights`.
-- **Status:** `1sec status` shows each log: read, turned off, not installed or not readable. It also names groups for which Windows writes nothing because auditing is off. 1-SEC never changes the auditing policy or a log.
+- **Status:** `1sec status` shows each log: read, turned off, not installed or not readable. It also names groups for which Windows writes nothing because auditing is off. 1-SEC never changes a log. It changes the auditing policy only for program starts, and only if you ask for it with [`1sec service install --full`](service.md#windows-every-program-start).
 - **Restarts:** the place in each log is saved in `collectors.state_dir`, or in `collectors` inside `bus.data_dir`. Records written while the engine was stopped are read later, at most 200,000 per log. A record older than 10 minutes carries its time in `logged_at`. The first start reads only new records.
 - **Gaps:** when a log was erased or overwritten before it was read, the status and the engine log say so, also while the engine runs. A log counts records of all kinds, so the number of missing records is the highest it can be.
 - **A log that is turned off** while 1-SEC reads it raises one alert, because attackers do this. A log that was already off at the start is only shown in the status.

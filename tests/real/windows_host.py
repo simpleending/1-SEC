@@ -1,14 +1,13 @@
-"""What 1-SEC sees on Windows: short programs, recovery switched off, scripts, shares.
+"""What 1-SEC sees on Windows: short programs, recovery switched off, scripts.
 
 Usage (as administrator, on a CI runner): windows_host.py short | logs
-It switches auditing, deletes shadow copies and makes a share, so it runs only
+It switches auditing and deletes shadow copies, so it runs only
 on a throwaway GitHub machine. ONESEC_BIN names the built program.
 """
 import json
 import os
 import re
 import secrets
-import socket
 import subprocess
 import sys
 import tempfile
@@ -21,7 +20,7 @@ from lib import BIN, Engine, check, run_row, sh, wait
 
 HOME = Path(os.environ["ProgramData"]) / "1-SEC"
 SYSTEM32 = Path(os.environ["SystemRoot"]) / "System32"
-STARTS, SHARES = (f"/subcategory:{{{n}-69AE-11D9-BED3-505054503030}}" for n in ("0CCE922B", "0CCE9244"))
+STARTS = "/subcategory:{0CCE922B-69AE-11D9-BED3-505054503030}"
 LINES = (r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Audit", "ProcessCreationIncludeCmdLine_Enabled")
 RUNS = 300
 
@@ -64,6 +63,16 @@ class Service(Engine):
             raise RuntimeError(f"install {args}: {done.stdout[-1500:]}{done.stderr[-1500:]}")
         return done.stdout
 
+    def up(self):
+        """Wait until the service answers with its new key."""
+        def answers():
+            try:
+                return self.get("/api/v1/status")
+            except (OSError, RuntimeError):
+                return None
+        if not wait(answers, 90, 1):
+            raise RuntimeError(f"the service does not answer: {self.cli('service', 'status').stdout}")
+
 
 def burst(mark):
     """Programs that end at once. Windows counts them, not 1-SEC."""
@@ -96,7 +105,7 @@ def short():
         print(settings, flush=True)
 
         sh("sc.exe", "start", "1sec")
-        wait(lambda: service.cli("service", "status").returncode == 0, 90, 2)
+        service.up()
         monitor = wait(lambda: (lambda m: m if m["kernel_events"]["state"] != "starting" else None)(service.evidence("runtime_watcher")["process_monitor"]), 30)
         check("without records it says so", monitor["short_programs"] is False and monitor["kernel_events"]["reason"] == "auditing_off", monitor)
         seconds = burst(mark)
@@ -105,6 +114,7 @@ def short():
         check("without records most short programs are missed", few < RUNS / 2, f"{few} of {RUNS} seen, {seconds:.0f} s")
 
         said = service.install("--full")
+        service.up()
         print(said, flush=True)
         check("--full asks Windows for records", "auditpol.exe" in said and "some programs are given a password" in said and recorded() != before and recorded()[1] == 1, recorded())
         state = json.loads(service.cli("service", "status", "--json").stdout)
@@ -165,13 +175,10 @@ def logs():
     key = r"SOFTWARE\Policies\Microsoft\Windows\PowerShell\ScriptBlockLogging"
     with winreg.CreateKey(winreg.HKEY_LOCAL_MACHINE, key) as k:
         winreg.SetValueEx(k, "EnableScriptBlockLogging", 0, winreg.REG_DWORD, 1)
-    sh("auditpol", "/set", SHARES, "/success:enable")
-    extra = {"collectors": {"enabled": True, "sources": [{"type": "windows_events", "groups": ["powershell", "shares"]}]}}
-    with Engine({"runtime_watcher": {"process_monitor": True}, "ransomware": {}}, extra=extra) as engine:
+    extra = {"collectors": {"enabled": True, "sources": [{"type": "windows_events", "groups": ["powershell"]}]}}
+    with Engine({"runtime_watcher": {"process_monitor": True, "realtime_enabled": False}}, extra=extra) as engine:
         time.sleep(4)
         script(engine)
-        share(engine)
-    sh("auditpol", "/set", SHARES, "/success:disable")
     winreg.DeleteKey(winreg.HKEY_LOCAL_MACHINE, key)
 
 
@@ -192,33 +199,8 @@ def script(engine):
     wait(lambda: engine.alerts("runtime_watcher"), 20)
     time.sleep(6)
     found = engine.alerts("runtime_watcher")
-    check("the text of a script gives one alert that names record 4104", len(found) == 1 and found[0]["type"] == "download_cradle" and "4104" in json.dumps(found[0]),
+    check("the text that Windows wrote down (record 4104) gives one alert", len(found) == 1 and found[0]["type"] == "download_cradle" and found[0]["metadata"].get("runtime_event_type") == "powershell_script",
           [(a["type"], a["severity"], a["title"], a["description"][:300], a.get("metadata")) for a in found])
-
-
-def share(engine):
-    folder = tempfile.mkdtemp(prefix="share-")
-    name = "onesec" + secrets.token_hex(3)
-    powershell(f"New-SmbShare -Name {name} -Path '{folder}' -FullAccess Everyone | Out-Null")
-    # 1-SEC leaves out what comes from 127.0.0.1, so the share is used by the other address of this computer.
-    there = rf"\\{socket.gethostbyname(socket.gethostname())}\{name}"
-    try:
-        for n in range(20):
-            with open(os.path.join(there, f"{n}.docx"), "wb") as f:
-                f.write(os.urandom(5000))
-        time.sleep(8)
-        print(f"shares: {engine.evidence('ransomware').get('shares')}", flush=True)
-        check("files copied to a share stay quiet", not engine.alerts("ransomware"), [a["description"] for a in engine.alerts("ransomware")])
-        for n in range(10):
-            os.rename(os.path.join(there, f"{n}.docx"), os.path.join(there, f"{n}.docx.k7x2q"))
-        wait(lambda: engine.alerts("ransomware"), 30)
-        time.sleep(5)
-        found = engine.alerts("ransomware")
-        records = sh("wevtutil", "qe", "Security", "/c:12", "/rd:true", "/f:text", "/q:*[System[(EventID=5145)]]").stdout
-        check("ten files renamed over a share give one alert with address and user", len(found) == 1 and os.environ["USERNAME"].lower() in found[0]["description"].lower(),
-              [a["description"] for a in found] or f"{engine.evidence('ransomware').get('shares')}\n{records[-6000:]}")
-    finally:
-        powershell(f"Remove-SmbShare -Name {name} -Force", check_exit=False)
 
 
 if __name__ == "__main__":

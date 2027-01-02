@@ -84,6 +84,10 @@ var ownAdvice = map[string][]string{
 		"Keep a copy of the file for analysis, then remove it",
 		"Find out how the file arrived and which other computers have it",
 	},
+	"known_files_unread": {
+		"Repair the file, or write the last one back",
+		"Replace such files by renaming a complete new one, not by writing into the old one",
+	},
 	"removable_storage_connected": {
 		"Ask who connected it and why",
 		"Do not open files on a drive that you do not know",

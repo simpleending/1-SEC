@@ -16,7 +16,10 @@ import (
 	lru "github.com/hashicorp/golang-lru/v2"
 )
 
-const knownFileQueue = 512
+const (
+	knownFileQueue = 512
+	listLookDelay  = 30 * time.Second
+)
 
 // KnownFileStatus shows how many files were compared with the operator's lists.
 type KnownFileStatus struct {
@@ -28,14 +31,20 @@ type KnownFileStatus struct {
 	Failed   uint64 `json:"files_failed"`  // could not be read or checked
 	NotAsked uint64 `json:"queue_full"`
 	Problem  string `json:"last_problem,omitempty"`
+	Feeds    bool   `json:"threat_feeds,omitempty"` // checksums of the threat feeds count too
+	ReadAt   string `json:"lists_read_at,omitempty"`
 }
 
 type knownFiles struct {
-	checker *knownbad.Checker
+	cfg     knownbad.Config
+	checker *knownbad.Checker // under mu, because a changed list makes a new one
 	queue   chan knownFileJob
 	done    chan struct{}
-	seen    *lru.Cache[string, knownFileState]
+	seen    *lru.Cache[string, harmlessFile]
 	report  func(knownFileJob, knownbad.Result)
+	unread  func(reason string) // a changed list cannot be used
+
+	loaded, looked string // the state of the lists that were read, and that were seen last
 
 	mu     sync.Mutex
 	status KnownFileStatus
@@ -43,10 +52,11 @@ type knownFiles struct {
 
 type knownFileJob struct {
 	event *core.SecurityEvent
-	path  string // as people know it
-	open  string // where it can be read now
-	pid   string // of a program that this engine saw start from it
-	own   bool   // a sensor of this engine named the file, not another tool
+	path  string           // as people know it
+	open  string           // where it can be read now
+	pid   string           // of a program that this engine saw start from it
+	own   bool             // a sensor of this engine named the file, not another tool
+	feed  *core.ListedFile // the threat feed that lists it, when no own list does
 }
 
 type knownFileState struct {
@@ -54,6 +64,12 @@ type knownFileState struct {
 	written time.Time
 	changed int64 // by anybody in any way; a program cannot easily set this time back
 	number  uint64
+}
+
+// harmlessFile keeps the checksums, because a threat feed can list them later.
+type harmlessFile struct {
+	knownFileState
+	sums []string
 }
 
 // parseKnownFiles reads known_bad_files. It returns nil when it is not set.
@@ -121,22 +137,93 @@ func ValidateKnownFiles(settings map[string]interface{}) error {
 	return nil
 }
 
-func (w *Watcher) startKnownFiles(settings map[string]interface{}) error {
+func (w *Watcher) startKnownFiles(settings map[string]interface{}, feeds bool) error {
 	w.known = nil // a restart may have other settings
 	cfg, err := parseKnownFiles(settings)
-	if err != nil || cfg == nil {
+	if err != nil || cfg == nil && !feeds {
 		return err
 	}
+	if cfg == nil {
+		cfg = &knownbad.Config{}
+	}
+	cfg.AllSums = feeds
+	loaded := listMarks(*cfg) // before reading, so that no change is missed
 	checker, err := knownbad.Open(*cfg)
 	if err != nil {
 		return fmt.Errorf("known_bad_files: %w", err)
 	}
-	k := &knownFiles{checker: checker, queue: make(chan knownFileJob, knownFileQueue), done: make(chan struct{}), report: w.reportKnownFile}
-	k.status.Entries, k.status.Ignored = checker.Entries, checker.Ignored
-	k.seen, _ = lru.New[string, knownFileState](20000)
+	k := &knownFiles{cfg: *cfg, queue: make(chan knownFileJob, knownFileQueue), done: make(chan struct{}), report: w.reportKnownFile, unread: w.reportUnreadList, loaded: loaded, looked: loaded}
+	k.status.Feeds = feeds
+	k.seen, _ = lru.New[string, harmlessFile](20000)
+	k.use(checker)
 	w.known = k
 	go k.run(w.ctx)
 	return nil
+}
+
+func feedsAreSet(cfg *core.Config) bool {
+	return cfg.IsModuleEnabled("network_guardian") && cfg.GetModuleSetting("network_guardian", "threat_feed", nil) != nil
+}
+
+func (k *knownFiles) use(checker *knownbad.Checker) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.checker = checker
+	k.status.Entries, k.status.Ignored = checker.Entries, checker.Ignored
+	if len(k.cfg.Lists) > 0 {
+		k.status.ReadAt = time.Now().UTC().Format(time.RFC3339)
+	}
+}
+
+func (k *knownFiles) lists() *knownbad.Checker {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.checker
+}
+
+// listMarks tells one state of the lists and rules from another.
+func listMarks(cfg knownbad.Config) string {
+	var marks strings.Builder
+	for _, path := range append(append([]string{}, cfg.Lists...), cfg.YaraRules...) {
+		if info, err := os.Stat(path); err != nil {
+			marks.WriteString("none|")
+		} else {
+			changed, number := lastChange(path, info)
+			fmt.Fprintf(&marks, "%d %d %d %d|", info.Size(), info.ModTime().UnixNano(), changed, number)
+		}
+	}
+	return marks.String()
+}
+
+// reread takes a changed list. One that changed since the last look may still
+// be written, so it waits for the next. A list that cannot be used leaves the
+// last good ones in place.
+func (k *knownFiles) reread() {
+	now := listMarks(k.cfg)
+	if still := now == k.looked; !still || now == k.loaded {
+		k.looked = now
+		return
+	}
+	k.loaded = now // one try for each state of the files
+	checker, err := knownbad.Open(k.cfg)
+	if err != nil {
+		reason := core.PlainText(err.Error(), 300)
+		k.mu.Lock()
+		k.status.Problem = reason
+		k.mu.Unlock()
+		k.unread(reason)
+		return
+	}
+	k.use(checker)
+	k.seen.Purge() // what was harmless can be on the new list
+}
+
+func (w *Watcher) reportUnreadList(reason string) {
+	w.logger.Warn().Str("reason", reason).Msg("a changed list of known malicious files cannot be used; the last good lists stay in use")
+	event := core.NewSecurityEvent(ModuleName, "known_files_unread", core.SeverityLow, "a changed list cannot be used")
+	event.ObservationOnly = true
+	w.raiseAlert(event, core.SeverityLow, "List of Malicious Files Not Read",
+		fmt.Sprintf("A list or rule file of known_bad_files changed, but it cannot be used: %s. The last good lists stay in use. 1-SEC reads the file again when it changes.", strings.TrimSuffix(reason, ".")), "known_files_unread")
 }
 
 // ask queues a file that a sensor of this engine saw. It never waits: detection
@@ -146,11 +233,11 @@ func (k *knownFiles) ask(event *core.SecurityEvent, path, open string) {
 }
 
 func (k *knownFiles) askProgram(event *core.SecurityEvent, path, open, pid string) {
-	if k == nil || path == "" {
+	if k == nil || path == "" || !k.useful() {
 		return
 	}
 	select {
-	case k.queue <- knownFileJob{event, path, open, pid, true}:
+	case k.queue <- knownFileJob{event: event, path: path, open: open, pid: pid, own: true}:
 	default:
 		k.mu.Lock()
 		k.status.NotAsked++
@@ -158,12 +245,26 @@ func (k *knownFiles) askProgram(event *core.SecurityEvent, path, open, pid strin
 	}
 }
 
+// useful is false while there are only threat feeds and none of them holds a
+// checksum. Then no file needs to be read.
+func (k *knownFiles) useful() bool {
+	if len(k.cfg.Lists)+len(k.cfg.YaraRules) > 0 || !k.cfg.AllSums {
+		return true
+	}
+	feeds := core.CurrentFileFeeds()
+	return feeds != nil && feeds.HasChecksums()
+}
+
 func (k *knownFiles) run(ctx context.Context) {
 	defer close(k.done)
+	look := time.NewTicker(listLookDelay)
+	defer look.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-look.C:
+			k.reread()
 		case job := <-k.queue:
 			k.check(ctx, job)
 		}
@@ -187,19 +288,39 @@ func (k *knownFiles) check(ctx context.Context, job knownFileJob) {
 	state := knownFileState{info.Size(), info.ModTime(), changed, number}
 	// Keep the answer for harmless files only, so that every start of a known
 	// bad one is reported.
-	if last, found := k.seen.Get(job.path); found && last == state {
+	if last, found := k.seen.Get(job.path); found && last.knownFileState == state {
+		k.askFeeds(job, knownbad.Result{SHA256: last.sums[0], Sums: last.sums, Info: info})
 		return
 	}
-	result, err := k.checker.File(ctx, job.open)
+	result, err := k.lists().File(ctx, job.open)
 	k.count(err)
 	if len(result.Names) > 0 {
 		k.mu.Lock()
 		k.status.Found++
 		k.mu.Unlock()
 		k.report(job, result)
-	} else if err == nil {
-		k.seen.Add(job.path, state)
+		return
 	}
+	if err == nil {
+		k.seen.Add(job.path, harmlessFile{state, result.Sums})
+	}
+	k.askFeeds(job, result)
+}
+
+func (k *knownFiles) askFeeds(job knownFileJob, result knownbad.Result) {
+	feeds := core.CurrentFileFeeds()
+	if !k.cfg.AllSums || feeds == nil || len(result.Sums) == 0 {
+		return
+	}
+	listed, found := feeds.ListedFile(result.Sums)
+	if !found {
+		return
+	}
+	k.mu.Lock()
+	k.status.Found++
+	k.mu.Unlock()
+	job.feed, result.Names, result.Rules = &listed, []string{listed.Feed}, false
+	k.report(job, result)
 }
 
 func (k *knownFiles) count(err error) {
@@ -234,7 +355,7 @@ func (k *knownFiles) askAbout(event *core.SecurityEvent) {
 		return
 	}
 	for _, key := range []string{"hash", "sha256", "new_hash"} {
-		if name, found := k.checker.Hash(getStringDetail(event, key)); found {
+		if name, found := k.lists().Hash(getStringDetail(event, key)); found {
 			path := getStringDetail(event, "path")
 			if path == "" {
 				path = getStringDetail(event, "executable_path")
@@ -262,9 +383,21 @@ func (w *Watcher) reportKnownFile(job knownFileJob, result knownbad.Result) {
 	if result.Rules {
 		what, severity = "matches a YARA rule for malicious files", core.SeverityHigh
 	}
+	title, more, ours := "Known Malicious File", "", ""
+	if job.feed != nil {
+		what, severity, title = "is on a threat feed", core.SeverityHigh, "File on a Threat Feed"
+		more = fmt.Sprintf(" The list is dated %s. 1-SEC only tells you, because others wrote it.", job.feed.Dated.UTC().Format(time.DateOnly))
+		if job.feed.Stale {
+			severity, more = core.SeverityMedium, more+" It is older than your limit (stale_after_hours), so get a new one first."
+		}
+		if ours = comesWithSystem(job.path, result.Info); ours != "" {
+			severity, more = core.SeverityInfo, more+" But "+ours+", and it is unchanged. So the list is probably wrong."
+		}
+	}
 	event := *job.event
 	event.Module, event.Severity = ModuleName, severity // also for a hash that another tool reported
-	alert := core.NewAlert(&event, "Known Malicious File", fmt.Sprintf("%s %s: %s.", job.path, what, names))
+	event.ObservationOnly = event.ObservationOnly || job.feed != nil
+	alert := core.NewAlert(&event, title, fmt.Sprintf("%s %s: %s.%s", job.path, what, names, more))
 	alert.Type = "known_malicious_file"
 	alert.Metadata["path"], alert.Metadata["known_as"], alert.Metadata["sha256"] = job.path, names, result.SHA256
 	for _, key := range []string{"process_name", "parent_process", "host_id", "process_uid"} {
@@ -273,7 +406,7 @@ func (w *Watcher) reportKnownFile(job knownFileJob, result knownbad.Result) {
 		}
 	}
 	runtimeResponseEvidence(alert, &event)
-	if job.own && result.Info != nil {
+	if job.own && result.Info != nil && job.feed == nil {
 		file := core.KnownBadFile{Path: job.path, Info: result.Info, SHA256: result.SHA256, Keep: belongsToSystem(job.path)}
 		alert.NameKnownBadFile(file)
 		if run, same := runsFrom(job.pid, result.Info); same {
@@ -281,9 +414,25 @@ func (w *Watcher) reportKnownFile(job knownFileJob, result knownbad.Result) {
 		}
 	}
 	alert.Mitigations = getRuntimeMitigations(alert.Type)
+	if ours != "" {
+		alert.Mitigations = []string{"Tell the makers of the list", "If more files of the system are listed, look for another list"}
+	}
 	if w.pipeline != nil {
 		w.pipeline.Process(alert)
 	}
+}
+
+// comesWithSystem names the package or maker of an unchanged file. A program in
+// a container can have the path of a file here, so it must be the same file.
+func comesWithSystem(path string, checked os.FileInfo) string {
+	info, err := os.Stat(path)
+	if err != nil || checked == nil || !os.SameFile(info, checked) {
+		return ""
+	}
+	if origin := fileOrigins([]string{path})[path]; origin.intact {
+		return keptOrigin(origin)
+	}
+	return ""
 }
 
 // belongsToSystem names the package or the maker of the system that a file came
