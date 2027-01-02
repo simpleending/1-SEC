@@ -398,7 +398,7 @@ func TestSlowReceiverNeverDelaysAlerts(t *testing.T) {
 }
 
 // notStored fails the test when a token reached a log line or a stored file.
-func notStored(t *testing.T, token, dir string, logs *bytes.Buffer) {
+func notStored(t *testing.T, token, dir string, logs *lockedBuffer) {
 	t.Helper()
 	if strings.Contains(logs.String(), token) {
 		t.Error("the token is in the log")
@@ -448,10 +448,10 @@ func TestSplunkOutput(t *testing.T) {
 		bodies <- body
 	}))
 	defer server.Close()
-	var logs bytes.Buffer
+	var logs lockedBuffer
 	dir := t.TempDir()
 	output := OutputConfig{Name: "splunk", Type: "splunk_hec", URL: server.URL, TokenEnv: "TEST_HEC_TOKEN", Index: "security", CAFile: serverCA(t, server)}
-	all := startOutputs(t, zerolog.New(zerolog.SyncWriter(&logs)), dir, output)
+	all := startOutputs(t, zerolog.New(&logs), dir, output)
 	alert := testAlert("to splunk")
 	all.Send(alert)
 	select {
@@ -499,9 +499,9 @@ func TestElasticsearchOutput(t *testing.T) {
 		w.WriteHeader(code)
 	}))
 	defer server.Close()
-	var logs bytes.Buffer
+	var logs lockedBuffer
 	dir := t.TempDir()
-	all := startOutputs(t, zerolog.New(zerolog.SyncWriter(&logs)), dir,
+	all := startOutputs(t, zerolog.New(&logs), dir,
 		OutputConfig{Name: "es", Type: "elasticsearch", URL: server.URL, TokenEnv: "TEST_ES_LOGIN", Auth: "basic"})
 	alert := testAlert("to elastic")
 	all.Send(alert)

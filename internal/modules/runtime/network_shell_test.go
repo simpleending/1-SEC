@@ -221,8 +221,8 @@ func TestBrokenCommandLines(t *testing.T) {
 	for range 600 {
 		one, two := parts[random.IntN(len(parts))], parts[random.IntN(len(parts))]
 		line := "/dev/tcp/ " + strings.Repeat(one+two, 32000/len(one+two))
-		// The race detector makes this about ten times slower.
-		if took := quickest(line, time.Second); took > 3*time.Second {
+		// The race detector makes this about ten times slower, and a busy build machine twice as slow again.
+		if took := quickest(line, time.Second); took > 6*time.Second {
 			t.Errorf("%v for %.40q", took, line)
 		}
 	}

@@ -2,7 +2,6 @@ package core
 
 import (
 	"bufio"
-	"bytes"
 	"crypto/tls"
 	"encoding/base64"
 	"fmt"
@@ -205,8 +204,8 @@ func TestEmailOverSTARTTLSWithSignIn(t *testing.T) {
 		server := startSMTP(t, &smtpServer{cert: &cert, offers: offers})
 		o := emailOutput(server, caFile)
 		o.Username, o.PasswordEnv = "alerts", "ONESEC_TEST_MAIL"
-		var logs bytes.Buffer
-		all := startOutputs(t, zerolog.New(zerolog.SyncWriter(&logs)), "", o)
+		var logs lockedBuffer
+		all := startOutputs(t, zerolog.New(&logs), "", o)
 
 		alert := testAlert("Password guessing")
 		alert.Description = "Many failed sign-ins. Command: /usr/bin/x --password=hunter2 secret-argument (parent: bash)."
@@ -281,8 +280,8 @@ func TestEmailWrongPassword(t *testing.T) {
 	server := startSMTP(t, &smtpServer{cert: &cert, offers: "PLAIN"}) // its answer repeats the password
 	o := emailOutput(server, caFile)
 	o.Username, o.PasswordEnv = "alerts", "ONESEC_TEST_MAIL"
-	var logs bytes.Buffer
-	all := startOutputs(t, zerolog.New(zerolog.SyncWriter(&logs)), "", o)
+	var logs lockedBuffer
+	all := startOutputs(t, zerolog.New(&logs), "", o)
 	all.Send(testAlert("never arrives"))
 	waitFor(t, "a sign-in error", func() bool {
 		return strings.Contains(outputRow(all)["last_error"].(string), "refused the user name or password (answer 535)")
