@@ -2,17 +2,19 @@
 
 Usage (as administrator, on a CI runner):
   service.py ./1sec-old service ./1sec-new
-  service.py ./old.deb packages ./new.deb      (or two rpm files)
+  service.py ./old.deb packages ./new.deb ./new.tar.gz      (or two rpm files)
 
 "old" and "new" are this branch built with two version numbers. The computer
 must look the same at the end as before the first step.
 """
+import hashlib
 import json
 import os
 import re
 import signal
 import subprocess
 import sys
+import tarfile
 import time
 import uuid
 from datetime import datetime, timezone
@@ -330,6 +332,10 @@ def packages():
               f"{said(done, 1)}; now {version}, process {first} became {now.get('pid')}")
         check("PACKAGE-03 my settings stay", SETTINGS.read_bytes() == mine and beside in (["config.yaml.dpkg-dist"], ["config.yaml.rpmnew"]),
               f"unchanged={SETTINGS.read_bytes() == mine}; the new ones are next to them: {beside}")
+        with tarfile.open(sys.argv[4]) as archive:
+            released = hashlib.file_digest(archive.extractfile("1sec"), "sha256").hexdigest()
+        installed = hashlib.sha256(PROGRAM.read_bytes()).hexdigest()
+        check("PACKAGE-03 same program as in the archive", installed == released, f"installed {installed}, archive {released}")
         cli("service", "stop")
 
     with part("PACKAGE-04 remove and purge"):

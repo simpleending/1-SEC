@@ -38,6 +38,7 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 - New: `1sec scan project` names packages of npm and PyPI whose name is close to a well-known one.
 - New: `1sec scan image` reads layers that are packed with zstd.
 - `1sec scan model` reads [TensorFlow models](docs/optional-checks.md#check-a-model-or-a-dataset) step by step. Before, it only searched them for six names and always said "not fully read".
+- New: Releases have a [deb and an rpm package](docs/service.md#the-deb-and-rpm-packages) for Linux on amd64 and arm64, in the signed list of checksums.
 - `1sec compliance` also shows [what the checks of AWS, clusters, files and GitHub found](docs/host-check.md#see-supporting-evidence-for-a-framework) for each requirement, with the date of each result. No check is unknown, never a pass.
 - New: The engine can repeat the [check of a Kubernetes cluster](docs/deployment-check.md#let-the-engine-repeat-it) every 6 hours and report what is new (source `cluster_posture`, off by default). Single findings can be accepted until a day.
 - New: The AWS check and the reader for CloudTrail files can [sign in with a role](docs/connect-your-systems.md#sign-in-to-aws): the role of an EC2 machine, of a container or of a Kubernetes service account. Fixed keys in the environment are no longer needed, and a profile in `~/.aws/credentials` works too.

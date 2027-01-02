@@ -156,6 +156,55 @@ jobs:
           go build -o 1sec ./cmd/1sec
           PATH="$RUNNER_TEMP/models-env/bin:$PATH" ONESEC_BIN="$PWD/1sec" MODELS="$RUNNER_TEMP/public" TF_PYTHON="$RUNNER_TEMP/tf-env/bin/python" OLD_TORCH="$RUNNER_TEMP/old-torch" python tests/real/model_files.py
 
+  # Temporary: real-service.yml does this on feat/v*.
+  packages:
+    name: packages, deb on Ubuntu, rpm and service on Fedora
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build the old version of both packages
+        run: |
+          command -v rpmbuild || { sudo apt-get update -q; sudo apt-get install -y -q rpm; }
+          go build -ldflags "-X main.version=0.7.90" -o 1sec ./cmd/1sec
+          packaging/linux/build.sh 1sec 0.7.90 amd64 old
+          echo "# new in this version" >>packaging/service/config.yaml # so that an update has other first settings
+      - name: Build the new version as a release does
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        env:
+          GORELEASER_CURRENT_TAG: v0.7.91
+        with:
+          version: "v2.20.3"
+          args: release --snapshot --clean --skip=publish,sign,sbom
+      - name: The signed list would have the packages, and they hold the program of the archive
+        run: |
+          git checkout packaging/service/config.yaml
+          packaging/linux/same-program.sh dist
+          cd dist
+          sha256sum --check checksums.txt
+          test "$(grep -cE ' 1sec[_-].*[.](deb|rpm)$' checksums.txt)" = 4
+          dpkg-deb --info 1sec_*_amd64.deb
+          dpkg-deb --contents 1sec_*_amd64.deb
+          rpm -qip --scripts 1sec-*.x86_64.rpm
+          rpm -qlvp 1sec-*.x86_64.rpm
+          tar -xzOf 1sec_*_linux_amd64.tar.gz 1sec >../1sec-new && chmod +x ../1sec-new
+      - name: The deb package
+        run: sudo env "PATH=$PATH" "HOME=$HOME" GITHUB_ACTIONS=true python3 -B tests/real/service.py old/1sec_0.7.90_amd64.deb packages dist/1sec_*_amd64.deb dist/1sec_*_linux_amd64.tar.gz
+      - name: Service and rpm package on Fedora
+        if: success() || failure()
+        run: bash tests/real/service_container.sh
+      - name: Tests of the release scripts
+        if: ${{ !cancelled() }}
+        run: python3 -B -m unittest discover -s .github -p 'test_*.py'
+
   trial:
     needs: build
     runs-on: ubuntu-24.04
@@ -175,6 +224,10 @@ jobs:
           - install_check.py names
           - install_check.py zstd
           - package_use.py go
+          - reports.py formats
+          - reports.py stacks
+          - reports.py vex
+          - reports.py epss
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -188,7 +241,30 @@ jobs:
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
           go env GOPATH | sed 's#$#/bin#' >> "$GITHUB_PATH"
+      - name: The official SARIF schema, public templates, cfn-lint, Trivy 0.77.0
+        if: matrix.trial == 'reports.py formats' || matrix.trial == 'reports.py stacks'
+        run: |
+          bash tests/real/get.sh https://raw.githubusercontent.com/oasis-tcs/sarif-spec/d428b42f8d4770c02cad2978d55b17252462eb2b/sarif-2.1/schema/sarif-schema-2.1.0.json \
+            c3b4bb2d6093897483348925aaa73af03b3e3f4bd4ca38cef26dcb4212a2682e "$RUNNER_TEMP/sarif.json"
+          git init -q "$RUNNER_TEMP/templates"
+          git -C "$RUNNER_TEMP/templates" fetch -q --depth 1 https://github.com/aws-cloudformation/aws-cloudformation-templates a0f43bc6d20813052892546f445037cf84c75b54
+          git -C "$RUNNER_TEMP/templates" checkout -q FETCH_HEAD
+          /usr/bin/python3 -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/pip" install -q --require-hashes --no-deps --only-binary :all: -r tests/real/report-requirements.txt
+          bash tests/real/get.sh https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz \
+            c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6 "$RUNNER_TEMP/trivy.tar.gz"
+          tar -xzf "$RUNNER_TEMP/trivy.tar.gz" -C "$RUNNER_TEMP/tools/bin" trivy
+          echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
+          { echo "SARIF_SCHEMA=$RUNNER_TEMP/sarif.json"; echo "TEMPLATES=$RUNNER_TEMP/templates"; echo "PYTHON=$RUNNER_TEMP/tools/bin/python"; } >> "$GITHUB_ENV"
+      - name: vexctl 0.4.4
+        if: matrix.trial == 'reports.py vex'
+        run: |
+          mkdir "$RUNNER_TEMP/tools"
+          bash tests/real/get.sh https://github.com/openvex/vexctl/releases/download/v0.4.4/vexctl-linux-amd64 \
+            d315e2778af88b999ad4bba30a08aa2677ed701638e16c341b6d57b43c1e064d "$RUNNER_TEMP/tools/vexctl"
+          chmod +x "$RUNNER_TEMP/tools/vexctl"
+          echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
       - name: Trial
         run: |
           chmod +x bin/1sec
-          ONESEC_BIN="$PWD/bin/1sec" /usr/bin/python3 tests/real/${{ matrix.trial }}
+          ONESEC_BIN="$PWD/bin/1sec" "${PYTHON:-/usr/bin/python3}" tests/real/${{ matrix.trial }}

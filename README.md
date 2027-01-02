@@ -201,7 +201,7 @@ The [October 14 management-access update](docs/security-updates/2026-10-14.md) a
 
 ## Installation options
 
-Use the [package guide](docs/standalone-package.md) to choose a standalone archive or the [Rust bundle](docs/sidecar-bundles.md). For a managed Linux installation, see [Single Binary](#single-binary). Review the [configuration](#configuration) and [deployment options](#deployment) before starting a service.
+Use the [package guide](docs/standalone-package.md) to choose a standalone archive or the [Rust bundle](docs/sidecar-bundles.md). For Debian, Ubuntu, Fedora and others there is also a [deb and an rpm](docs/service.md#the-deb-and-rpm-packages), from version 0.7.2 on. For a managed Linux installation, see [Single Binary](#single-binary). Review the [configuration](#configuration) and [deployment options](#deployment) before starting a service.
 
 ### Remove a managed Linux installation
 

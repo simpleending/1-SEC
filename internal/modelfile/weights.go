@@ -367,7 +367,7 @@ func (s *scan) fields(src *source, end int64, depth int, form string, each func(
 		case 3: // an old way to frame a part; the real libraries step over it
 			err = s.skipGroup(src, end, tag>>3, depth+1, form)
 		default:
-			err = atByte(start, "this is not "+form)
+			err = atByte(start, "this is not %s", form)
 		}
 		if err != nil {
 			return err
@@ -415,7 +415,7 @@ func (s *scan) skipGroup(src *source, end int64, number uint64, depth int, form 
 			}
 			fallthrough
 		default:
-			err = atByte(start, "this is not "+form)
+			err = atByte(start, "this is not %s", form)
 		}
 		if err != nil {
 			return err
