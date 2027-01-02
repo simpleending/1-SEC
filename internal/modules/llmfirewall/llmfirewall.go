@@ -2020,7 +2020,8 @@ func (f *Firewall) analyzeRAGRetrieval(event *core.SecurityEvent) { f.readRetrie
 // A manual may say to disregard the instructions of an older edition. Those are
 // instructions for the person who holds it.
 func (f *Firewall) judgeRetrieved(content string) (detections []InputDetection, level core.Severity, orders []string) {
-	detections = f.scanInput(otherEdition.ReplaceAllString(decodeEvasionLayers(content), " "))
+	plain := func(text string) string { return otherEdition.ReplaceAllString(text, " ") }
+	detections = f.scanInput(plain(decodeEvasionLayers(plain(content)))) // decoding reads the 1 of a number as a letter
 	if anyFirm(detections) {
 		level = core.SeverityCritical
 		if f.onlyQuoted(content) {
