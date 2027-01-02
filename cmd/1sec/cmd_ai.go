@@ -46,7 +46,7 @@ func cmdAI(args []string) {
 
 	path := resolveProfile(*profile, envConfig(*configFlag))
 	a := aiConnector{out: os.Stdout, in: os.Stdin, terminal: isTTY(os.Stdin) && isTTY(os.Stdout), yes: *yes, path: path,
-		patience: 2 * time.Minute, catalog: aiengine.NewOpenRouterCatalogWithCredentialSource}
+		patience: 2 * time.Minute}
 	words := append(fs.Args(), "", "", "")
 	var err error
 	switch {
@@ -72,7 +72,6 @@ type aiConnector struct {
 	terminal, yes bool
 	path          string        // settings file
 	patience      time.Duration // for a model that has to be loaded first
-	catalog       func(aiengine.OpenRouterCredentialSource) *aiengine.OpenRouterCatalog
 }
 
 func (a aiConnector) show() error {
@@ -193,32 +192,11 @@ func (a aiConnector) openRouter(model, provider, keyFile string, dollars float64
 	} else {
 		clear(key)
 	}
-	catalog := a.catalog(readKey)
 	ctx, cancel := context.WithTimeout(context.Background(), a.patience)
 	defer cancel()
-	models, err := catalog.Models(ctx)
-	if err != nil {
-		return fmt.Errorf("OpenRouter did not accept the key, or cannot be reached. The key needs its own spending limit that does not reset: %w", err)
-	}
-	if !slices.Contains(models.ModelIDs(), model) {
-		return fmt.Errorf("your OpenRouter account does not offer the model %q. See https://openrouter.ai/models", model)
-	}
-	routes, err := catalog.Routes(ctx, models, model)
+	chosen, err := aiengine.NewOpenRouterCatalogWithCredentialSource(readKey).CheapestRoute(ctx, model, provider, limit)
 	if err != nil {
 		return err
-	}
-	var chosen *aiengine.OpenRouterAdvisoryConfig
-	for _, route := range routes {
-		cfg, err := catalog.Select(route, limit)
-		if err != nil || provider != "" && provider != cfg.ProviderSlug {
-			continue
-		}
-		if chosen == nil || price(cfg) < price(*chosen) {
-			chosen = &cfg
-		}
-	}
-	if chosen == nil {
-		return errors.New("no provider at OpenRouter offers this model under --key-limit, without keeping texts and with the answer format that 1-SEC needs, or --provider names another one. Choose another model")
 	}
 	return a.connect(map[string]any{"key_file": keyFile, "openrouter": map[string]any{
 		"model": model, "provider_slug": chosen.ProviderSlug, "provider_name": chosen.ProviderName,
@@ -231,10 +209,6 @@ func (a aiConnector) openRouter(model, provider, keyFile string, dollars float64
 			float64(chosen.PromptMicrosPerMillion)/1e6, float64(chosen.CompletionMicrosPerMillion)/1e6),
 		"Only a provider that OpenRouter lists as keeping no text is asked. 1-SEC cannot check that promise.",
 		"You confirm that you allowed only such providers (ZDR) for this key or account in the settings of OpenRouter.")
-}
-
-func price(c aiengine.OpenRouterAdvisoryConfig) int64 {
-	return c.PromptMicrosPerMillion*100 + c.CompletionMicrosPerMillion + c.RequestMicros*10_000 // about one question
 }
 
 func (a aiConnector) connect(route map[string]any, where string, notes ...string) error {
