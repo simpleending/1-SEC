@@ -787,7 +787,7 @@ After the request event, send an event with the same `request_id`:
 {"module":"external","type":"http_response","source":"edge-gateway","request_id":"r-123","details":{"status_code":403,"enforcement_outcome":"blocked"}}
 ```
 
-Values are `blocked`, `allowed` and `completed`. An alert is raised when a flagged request was allowed, or when reports disagree. Without a report, the result is `unconfirmed`. The gateway must create the request ID itself, and its source must differ from the source that sent the request. The name `sensor/edge-gateway` needs a sensor credential of that name, enrolled for module `external` and type `http_response`. A shared key cannot use a `sensor/` name. If you list a plain source name instead, any holder of the shared key can write it.
+Values are `blocked`, `allowed` and `completed`. An alert is raised when a flagged request was allowed, or when reports disagree. Without a report, the result is `unconfirmed`. The gateway must create the request ID itself, and its source must differ from the source that sent the request. Do not let a gateway decide by looking for an alert: from 0.7.2 on, the same attack again from one address raises no second alert. [Ask about the request itself](web-and-api.md) instead. The name `sensor/edge-gateway` needs a sensor credential of that name, enrolled for module `external` and type `http_response`. A shared key cannot use a `sensor/` name. If you list a plain source name instead, any holder of the shared key can write it.
 
 ### Reading application reports in 0.7.2 development
 

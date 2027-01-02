@@ -165,13 +165,15 @@ def flows(engine, port, token):
 
         attack = "/search?q=1%27+UNION+SELECT+username%2Cpassword+FROM+users--"
         admin = "/admin/users/42"
+        # This adapter decides by alerts, and the same attack again from one address raises none.
+        others = [f"203.0.113.{n}" for n in (61, 62)]
         run("an ordinary search is forwarded", "M04", "/enforced/search?q=garden+chairs", "200", True)
         run("an ordinary read is forwarded", "M02", "/enforced/api/products/7", "200", True)
         run("SQL injection is refused before the backend", "M04", "/enforced" + attack, "403", False)
         run("an ordinary user deleting an account is refused", "M02", "/enforced" + admin, "403", False, method="DELETE")
-        allowed_injection = run("SQL injection on a route that only mirrors", "M04", "/observed" + attack, "200", True)
+        allowed_injection = run("SQL injection on a route that only mirrors", "M04", "/observed" + attack, "200", True, client=others[0])
         allowed_api = run("the same deletion on a route that only mirrors", "M02", "/observed" + admin, "200", True, method="DELETE")
-        silent = run("SQL injection on a route that reports nothing", "M04", "/silent" + attack, "403", False, report=False)
+        silent = run("SQL injection on a route that reports nothing", "M04", "/silent" + attack, "403", False, report=False, client=others[1])
         engine.send({"module": "external", "type": "http_response", "source": "edge-gateway", "request_id": silent["rid"],
                      "summary": "forged", "details": {"tenant_id": "shop", "status_code": 403, "enforcement_outcome": "blocked"}})
 

@@ -67,8 +67,9 @@ func TestWorkForOneFileIsBounded(t *testing.T) {
 		text, all := fileText([]byte(tc.data))
 		took := time.Since(start)
 		t.Logf("%s: %d MB, %d bytes of text, whole %v %v, %v", name, len(tc.data)>>20, len(text), whole, all, took.Round(time.Millisecond))
-		// A few seconds without the race checker. The faults took minutes to hours.
-		if took > 60*time.Second {
+		// A few seconds without the race checker, which makes it about 20 times slower.
+		// The faults took minutes to hours without it.
+		if took > 150*time.Second {
 			t.Errorf("%s took %v", name, took)
 		}
 		if (whole && all) != tc.whole {

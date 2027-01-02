@@ -67,6 +67,16 @@ func (s *processSensor) watchRecords(ctx context.Context) {
 	})
 }
 
+// recordsComing reports whether the system writes program starts down now.
+func (s *processSensor) recordsComing() bool {
+	if s.polled == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.status.Kernel.State == "observed" || s.status.Kernel.State == "degraded"
+}
+
 // fromRecord takes the program itself as the source while it still runs, and
 // the record when it has ended.
 func (s *processSensor) fromRecord(r core.StartRecord) caughtStart {

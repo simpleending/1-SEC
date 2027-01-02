@@ -104,6 +104,7 @@ func TestRecordsOfWindowsAndPollsCountEachStartOnce(t *testing.T) {
 
 	// The poll is first, and the program ended before the record was read.
 	source.entries = append(source.entries[:2:2], processEntry{80, 50, at(33), "certutil"})
+	source.details[80] = processDetail{path: `C:\Windows\System32\certutil.exe`, commandLine: "certutil"}
 	s.poll(ctx)
 	expect(4, "a poll")
 	source.entries = source.entries[:2]
@@ -121,6 +122,24 @@ func TestRecordsOfWindowsAndPollsCountEachStartOnce(t *testing.T) {
 	if e := expect(6, "a program that the record told"); getStringDetail(e, "process_start_time") != "2026-12-24T08:00:34Z" {
 		t.Errorf("the exact start time was not read: %v", e.Details["process_start_time"])
 	}
+
+	// The poll finds a program that ends before it can be read. Its record tells all.
+	source.entries = append(source.entries, processEntry{100, 50, at(35), "whoami"})
+	s.poll(ctx)
+	expect(6, "a program that a poll could not read")
+	source.entries = source.entries[:len(source.entries)-1]
+	record(100, at(35).Add(20*time.Millisecond), `C:\Windows\System32\whoami.exe`, "whoami /groups")
+	if e := expect(7, "the record of a program that a poll could not read"); getStringDetail(e, "command_line") != "whoami /groups" {
+		t.Errorf("the command is missing: %v", e.Details)
+	}
+	// A program that stays and cannot be read is told once, also without a record.
+	source.entries = append(source.entries, processEntry{110, 50, at(36), "guarded"})
+	s.poll(ctx)
+	expect(7, "the first poll")
+	s.poll(ctx)
+	expect(8, "the second poll")
+	s.poll(ctx)
+	expect(8, "the third poll")
 
 	tell(core.StartRecordsBroken)
 	if !core.StartRecordTaken(at(35)) {

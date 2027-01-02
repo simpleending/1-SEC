@@ -472,10 +472,11 @@ def packages():
               f"{said(done, 1)}; now {version}, process {first} became {now.get('pid')}")
         check("PACKAGE-03 my settings stay", SETTINGS.read_bytes() == mine and beside in (["config.yaml.dpkg-dist"], ["config.yaml.rpmnew"]),
               f"unchanged={SETTINGS.read_bytes() == mine}; the new ones are next to them: {beside}")
-        with tarfile.open(sys.argv[4]) as archive:
-            released = hashlib.file_digest(archive.extractfile("1sec"), "sha256").hexdigest()
-        installed = hashlib.sha256(PROGRAM.read_bytes()).hexdigest()
-        check("PACKAGE-03 same program as in the archive", installed == released, f"installed {installed}, archive {released}")
+        if len(sys.argv) > 4:  # only a whole release has the archive
+            with tarfile.open(sys.argv[4]) as archive:
+                released = hashlib.file_digest(archive.extractfile("1sec"), "sha256").hexdigest()
+            installed = hashlib.sha256(PROGRAM.read_bytes()).hexdigest()
+            check("PACKAGE-03 same program as in the archive", installed == released, f"installed {installed}, archive {released}")
         cli("service", "stop")
 
     with part("PACKAGE-04 remove and purge"):

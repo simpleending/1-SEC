@@ -126,6 +126,7 @@ type processSensor struct {
 	missed      bool                    // some starts were not checked since the last poll
 	waiting     map[uint32]processEntry // found by a poll, but over the limit
 	polled      *polledStarts           // reported by a poll, so that its record is not reported too
+	unread      map[uint32]processEntry // the last poll found it, but could not read it
 	reported    map[string]bool
 
 	tooMany atomic.Int64 // starts that found the queue for the checks full
@@ -443,11 +444,19 @@ func (s *processSensor) poll(ctx context.Context) {
 		delete(s.known, entry.pid) // so that the next poll finds it again
 	}
 	s.waiting = waiting
+	unread := map[uint32]processEntry{}
 	for _, entry := range fresh[:allowed] {
 		if ctx.Err() != nil {
 			return
 		}
 		detail := s.source.detail(entry)
+		// It probably just ended, and its record will tell more. If it still runs
+		// and no record came, the next poll tells it.
+		if old, again := s.unread[entry.pid]; detail.path == "" && detail.commandLine == "" && s.recordsComing() && !(again && sameProcess(old, entry)) {
+			unread[entry.pid] = entry
+			delete(s.known, entry.pid)
+			continue
+		}
 		local, shared := s.events(entry, detail, before, dropped)
 		s.mu.Lock()
 		s.status.Observed++
@@ -460,6 +469,7 @@ func (s *processSensor) poll(ctx context.Context) {
 		}
 		s.emit(local, shared)
 	}
+	s.unread = unread
 	s.finishPoll(snap, unreadable, dropped)
 }
 
