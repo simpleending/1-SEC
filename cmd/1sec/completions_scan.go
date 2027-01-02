@@ -32,6 +32,7 @@ var secondCommands = []secondCommand{
 	{"service", "install", false, false, []string{"yes", "dry-run", "no-start", "full"}},
 	{"service", "uninstall", false, false, []string{"yes", "dry-run", "purge"}},
 	{"service", "status", false, false, []string{"json"}},
+	{"api", "test", false, true, []string{"url=text", "dry-run", "value=text", "record=text", "skip=text", "rate=text", "max-requests=text", "max-time=text", "ca-file=file", "json"}},
 	{"exposure", "update", false, false, []string{"ecosystem=text", "project=dir", "no-kev", "epss", "import=text", "data-dir=dir", "show"}},
 }
 

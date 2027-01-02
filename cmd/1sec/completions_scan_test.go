@@ -33,7 +33,7 @@ func beforeSecondCommands(t *testing.T, shell, out string) string {
 // The scripts offer exactly the options that the commands take.
 func TestSecondCommandOptions(t *testing.T) {
 	flags := regexp.MustCompile(`(?m)^  -([a-z-]+)`)
-	run := map[string]func([]string, io.Writer, io.Writer) (int, error){"scan project": scanProject, "scan secrets": scanSecrets, "scan image": scanImage, "scan install": scanInstall}
+	run := map[string]func([]string, io.Writer, io.Writer) (int, error){"scan project": scanProject, "scan secrets": scanSecrets, "scan image": scanImage, "scan install": scanInstall, "api test": apiTest}
 	for _, c := range secondCommands {
 		var usage bytes.Buffer
 		if f := run[c.first+" "+c.second]; f == nil {
@@ -83,6 +83,9 @@ func TestSecondCommandsInBash(t *testing.T) {
 		"exposure update --e":                "--ecosystem --epss",
 		"exposure update --import ":          "",
 		"scan project --allow-licenses MIT,": "",
+		"api ":                               "list exceptions check test",
+		"api test --m":                       "--max-requests --max-time",
+		"api test --url ":                    "",
 		"service ":                           "install uninstall start stop status",
 		"service install --":                 "--yes --dry-run --no-start --full",
 		"service uninstall --p":              "--purge",

@@ -305,6 +305,38 @@ With `openapi_spec` (see the [README](../README.md#opt-in-request-checks-and-can
 
 The audit gives hints. A file without hints is not a proof that the API is safe.
 
+## Test your own API
+
+`1sec api test` asks your running application whether its routes keep to the OpenAPI file. **Only test an API that is yours or that you may test.** Use a test system with two test users, not the accounts of real people.
+
+```bash
+1sec api test openapi.yaml --url http://localhost:8080 --dry-run   # show the plan, send nothing
+
+export ONESEC_API_TEST_TOKEN=...          # of the first test user
+export ONESEC_API_TEST_OTHER_TOKEN=...    # of the second one
+1sec api test openapi.yaml --url http://localhost:8080 --record order_id=1001 --value product_id=7
+```
+
+| Question | A fault when |
+|---|---|
+| Does a protected route answer without a sign-in? | it answers 200 to 299 |
+| Does it answer to a token that is plainly wrong? | it answers 200 to 299 |
+| Can the second user read a record of the first one? | both get the same record, and you named it with `--record` |
+| What does the answer hold? | fields that the file does not name or calls `writeOnly`, versions of programs, the inside of an error, or no content type |
+
+- It sends GET, or HEAD where the file has nothing else. It never writes and never sends an attack. There is no option for that.
+- It asks only the address behind `--url`. It follows no redirect, ignores the servers in the file and uses no proxy. Put a start path such as `/v1` behind the address yourself.
+- It sends one request at a time, 2 in a second (`--rate`), at most 500 (`--max-requests`) in 10 minutes (`--max-time`). It stops when the server answers 429. Each request names itself as `1sec-api-test`.
+- A GET can change something in a badly made application. Routes with a name such as `logout`, `delete` or `start` are not asked. Leave others out with `--skip /reports/*`.
+- Parameters get their value from `--value` or `--record`, or else from an `example`, a `default` or a list in the file.
+- A route is protected when the file says so with `security`. Routes with `security: []` are public on purpose. About routes without a word 1-SEC cannot judge; see `1sec api check`.
+- A token goes into the place that the file names: a bearer token, a key in a head line, cookie or query, or `user:password` for Basic. Tokens are never shown. Over `http://` they are sent only to this computer and to private addresses.
+- What could not be asked is "not tested", never fine: a missing value, 404, a server error, no answer in time. A record that both users can read, but that you did not name with `--record`, is "not clear": a price list is for everybody, an invoice is not.
+
+Exit codes: 0 good, 1 something was found, 2 the test could not run, 3 nothing was found, but a protected route was not tested or is not clear. `--json` gives the result of each question.
+
+It sees only what these few questions show. It does not test writing, rights of administrators, or what happens with unusual input.
+
 ## Copies of your sign-in page
 
 A page that copies yours to collect passwords often still loads pictures or styles from your server. The browser of each visitor then names the page in the head line `Referer`. This check is off until you name the files:
