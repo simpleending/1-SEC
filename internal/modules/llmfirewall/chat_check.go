@@ -571,7 +571,7 @@ func (f *Firewall) check(ctx context.Context, r CheckRequest, sofar *foundSoFar)
 			reply.Complete, reply.Unchecked = false, uncheckedLong
 		}
 	}
-	f.checks.filesLeft.Add(uint64(r.FilesLeft))
+	f.checks.filesLeft.Add(uint64(r.FilesLeft)) // #nosec G115 -- a count, never negative
 	f.tellSensitivePrompt(r.event("llm_input", "", ""), inPrompt)
 	if ctx.Err() != nil {
 		return CheckReply{Unchecked: uncheckedTime, Reasons: reply.Reasons}

@@ -1431,7 +1431,7 @@ func decodePDFLiteralInStream(s string) string {
 							value = value*8 + int(s[i]-'0')
 						}
 					}
-					result = append(result, byte(value))
+					result = append(result, byte(value)) // #nosec G115 -- the format drops what does not fit in a byte
 				} else if s[i] != '\n' && s[i] != '\r' { // a string goes on in the next line
 					result = append(result, s[i])
 				}

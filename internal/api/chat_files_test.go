@@ -68,7 +68,8 @@ func (w *heldReply) Write(b []byte) (int, error) {
 
 // The files of a large chat stay in memory until the answer is written.
 func TestPlaceOfALargeChatIsHeld(t *testing.T) {
-	s, _ := chatServer(t, nil)
+	// The race detector makes the check many times slower.
+	s, _ := chatServer(t, map[string]any{"chat_check": map[string]any{"enabled": true, "if_unchecked": "allow", "time_limit_ms": 10000, "actions": map[string]any{"attacks": "block"}}})
 	for size, want := range map[int]int{100: 0, chatCheckBody: 1} {
 		file := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("a", size)))
 		body := liteLLMBody("request", []string{"Sum this up"}, `,"structured_messages":[{"role":"user","content":[{"type":"text","text":"Sum this up"},{"type":"file","file":{"file_data":"data:application/octet-stream;base64,`+file+`"}}]}]`)

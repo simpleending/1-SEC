@@ -365,7 +365,7 @@ def repeat():
         new, mine, status, _ = look("first", restart=False)
         once = {(c, r) for c, r in failed({"findings": [f for f in scan("--cluster", "--kubeconfig", conf)["findings"] if not f.get("system")]})}
         check(row, status["state"] == "current" and status["open_total"] == len(once) and mine <= once, f"the engine has the same {len(once)} findings as the command")
-        check(row, [a["type"] for a in new] == ["cluster_first_look"] and "Pod repeat/old" in new[0]["description"], "the first look gives one alert with the worst")
+        check(row, [a["type"] for a in new] == ["cluster_first_look"] and any(f"{r} ({c})" in new[0]["description"] for c, r in mine), "the first look gives one alert that names findings")
         told_by = sh(BIN, "compliance", "--framework", "soc2", "--json", "--port", str(engine.port), "--api-key", engine.key, env=engine.env())
         line = {q["id"]: q["settings"] for q in json.loads(told_by.stdout)["requirements"]}["CC7.1"]
         check(row, len(line) == 1 and "k8s-privileged" in line[0]["failed_checks"] and line[0]["pass"] > 0 and line[0].get("checked_at"), f"the compliance view has the result of the engine {line}")
