@@ -17,7 +17,7 @@ import time
 
 from lib import EXE, check, folder, note, sh
 
-KEPT, LOGS, STRANGER = "1.1.1.1", "8.8.8.8", "9.9.9.9"  # public resolvers, which also answer with HTTPS
+KEPT, LOGS = "1.1.1.1", "8.8.8.8"  # public resolvers, which also answer with HTTPS
 NULL = "NUL" if os.name == "nt" else "/dev/null"
 HOME = folder("isolate")
 GITHUB = socket.gethostbyname("github.com")
@@ -61,6 +61,10 @@ def ask(server):
             return s.recv(2048)[:2] == question[:2]
         except OSError:
             return False
+
+
+# The first one that this machine reaches, because not every network lets through to all.
+STRANGER = next((a for a in ("9.9.9.9", "149.112.112.112", "208.67.222.222", "94.140.14.14") if https(a) and dns(a)), "9.9.9.9")
 
 
 def own_address():
