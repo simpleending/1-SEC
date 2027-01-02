@@ -59,7 +59,7 @@ func (s *website) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		result = `{"tools":` + two + `}`
 	case "tools/call":
 		if m.Params.Name == "write" {
-			result = `{"content":[{"type":"text","text":"card 4242 4242 4242 4242"}]}`
+			result = `{"content":[{"type":"text","text":"card ` + sampleCard + `"}]}`
 		}
 	}
 	if !s.streams {
@@ -297,7 +297,7 @@ func TestRemoteCancel(t *testing.T) {
 func TestRemoteAnswersAreRead(t *testing.T) {
 	c := remoteClient(t, &website{}, func(o *Options) { o.Private = ContentHide })
 	c.tools()
-	if got := c.call("write"); strings.Contains(got, "4242") || !strings.Contains(got, "[hidden:card]") {
+	if got := c.call("write"); strings.Contains(got, sampleCard) || !strings.Contains(got, "[hidden:card]") {
 		t.Error(got)
 	}
 }

@@ -47,8 +47,16 @@ func TestModelRefusesHarm(t *testing.T) {
 	if got = ask(t, f, prompts("What is a good colour for a window?")); got.Verdict != "allow" || !got.Complete || len(got.Reasons) != 0 {
 		t.Errorf("%+v", got)
 	}
-	if m.count() != 2 || cp.count() != 1 {
-		t.Errorf("%d questions, %d alerts", m.count(), cp.count())
+	questions := 0
+	m.mu.Lock()
+	for _, asked := range m.asked {
+		if asked["text"] != nil { // and not "message", which is the second opinion
+			questions++
+		}
+	}
+	m.mu.Unlock()
+	if questions != 3 || cp.count() != 1 {
+		t.Errorf("%d questions about 3 texts, %d alerts", questions, cp.count())
 	}
 }
 
@@ -80,7 +88,8 @@ func TestModelRefusesATopic(t *testing.T) {
 	if got = ask(t, f, r); got.Verdict != "allow" {
 		t.Errorf("another app: %+v", got)
 	}
-	eventually(t, "the topic that only warns", func() bool { return cp.count() == 2 })
+	// The refused topic once, and the one that only warns once for each app.
+	eventually(t, "the topic that only warns", func() bool { return cp.count() == 3 })
 }
 
 func TestModelComesAfterTheBuiltInChecks(t *testing.T) {

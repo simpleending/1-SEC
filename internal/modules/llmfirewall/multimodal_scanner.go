@@ -923,17 +923,16 @@ func truncateStr(s string, maxLen int) string {
 func scanPDFHiddenText(data []byte) []MultimodalDetection {
 	var detections []MultimodalDetection
 
-	// Readers accept some bytes before the header.
-	if !bytes.Contains(data[:min(len(data), 1024)], []byte("%PDF-")) {
+	if !isPDF(data) {
 		return nil
 	}
 
-	objects, streams := splitPDF(data)
-	detections = append(detections, scanPDFMetadata(objects)...)
-	detections = append(detections, scanPDFJavaScript(objects)...)
-	for _, stream := range streams {
-		detections = append(detections, analyzeTextStream(stream)...)
-	}
+	file := readPDF(data)
+	detections = append(detections, scanPDFMetadata(file.objects)...)
+	detections = append(detections, scanPDFJavaScript(file.objects)...)
+	file.pages(func(stream []byte, fonts map[string]*pdfLetters) {
+		detections = append(detections, readTextStream(stream, fonts).hidden...)
+	})
 
 	return detections
 }
@@ -1048,50 +1047,10 @@ func scanPDFJavaScript(data []byte) []MultimodalDetection {
 
 func scanPDFTextStreams(data []byte) []MultimodalDetection {
 	var detections []MultimodalDetection
-	_, streams := splitPDF(data)
-	for _, stream := range streams {
-		detections = append(detections, analyzeTextStream(stream)...)
-	}
+	readPDF(data).pages(func(stream []byte, fonts map[string]*pdfLetters) {
+		detections = append(detections, readTextStream(stream, fonts).hidden...)
+	})
 	return detections
-}
-
-// splitPDF separates the objects of a PDF from its unpacked content streams.
-// Newer files pack the objects themselves into a stream, and those are unpacked
-// and added to the objects. Picture and font streams are skipped.
-func splitPDF(data []byte) (objects []byte, streams [][]byte) {
-	left := maxInflated
-	for {
-		before, body, ok := bytes.Cut(data, []byte("stream"))
-		objects = append(objects, before...)
-		if !ok {
-			break
-		}
-		body = bytes.TrimPrefix(bytes.TrimPrefix(body, []byte("\r")), []byte("\n"))
-		body, data, ok = bytes.Cut(body, []byte("endstream"))
-		if !ok {
-			data = nil
-		}
-
-		dict := before
-		if i := bytes.LastIndex(dict, []byte(" obj")); i >= 0 {
-			dict = dict[i:]
-		}
-		has := func(name string) bool { return bytes.Contains(dict, []byte(name)) }
-		if has("/Image") || has("/FontFile") || has("/Length1") || has("/XRef") || has("/DCTDecode") {
-			continue
-		}
-		if has("/FlateDecode") || has("/Fl ") {
-			if body = inflate(body, &left); left <= 0 {
-				return append(objects, data...), streams
-			}
-		}
-		if has("/ObjStm") {
-			objects = append(append(objects, '\n'), body...)
-		} else if len(body) > 0 {
-			streams = append(streams, body)
-		}
-	}
-	return objects, streams
 }
 
 // pdfGraphics is the part of the drawing state that q saves and Q restores.
@@ -1100,6 +1059,14 @@ type pdfGraphics struct {
 	renderMode int     // 3 is invisible
 	white      bool    // fill colour
 	scale      float64 // from cm
+	font       *pdfLetters
+}
+
+// pdfPageText is what one page says. visible holds all of its text, also text
+// that is hidden in an ordinary way, such as the words under a scan.
+type pdfPageText struct {
+	hidden  []MultimodalDetection
+	visible string
 }
 
 func isWhite(parts ...float64) bool {
@@ -1111,17 +1078,21 @@ func isWhite(parts ...float64) bool {
 	return true
 }
 
-// analyzeTextStream parses a PDF content stream for hidden text. The text of a
+// readTextStream parses a PDF content stream for its text. The text of a
 // page often arrives a word or a letter at a time, so what is hidden in the
 // same way is joined before it is judged.
-func analyzeTextStream(stream []byte) []MultimodalDetection {
+func readTextStream(stream []byte, fonts map[string]*pdfLetters) pdfPageText {
 	state := pdfGraphics{fontSize: 12, scale: 1}
 	var saved []pdfGraphics
 	textScale, inText, coloured := 1.0, false, false
 	hidden := map[string]*[2]strings.Builder{} // technique: joined with spaces, joined without
 	var order []string
+	var all strings.Builder
 
 	show := func(text string) {
+		if inText {
+			all.WriteString(text)
+		}
 		size := state.fontSize * textScale * state.scale
 		technique := ""
 		switch {
@@ -1160,6 +1131,10 @@ func analyzeTextStream(stream []byte) []MultimodalDetection {
 	for _, tok := range tokenizePDFLine(string(stream)) {
 		n := len(operands)
 		switch tok {
+		case "BT", "Td", "TD", "T*", "Tm", "'", "\"":
+			all.WriteByte(' ')
+		}
+		switch tok {
 		case "BT":
 			inText, textScale = true, 1
 		case "ET":
@@ -1183,6 +1158,7 @@ func analyzeTextStream(stream []byte) []MultimodalDetection {
 		case "Tf":
 			if n >= 2 {
 				state.fontSize = math.Abs(number(1))
+				state.font = fonts[strings.TrimPrefix(operands[n-2], "/")]
 			}
 		case "Tr":
 			if n >= 1 {
@@ -1204,9 +1180,9 @@ func analyzeTextStream(stream []byte) []MultimodalDetection {
 		case "Do", "sh":
 			coloured = true
 		case "Tj", "'", "\"":
-			show(extractPDFTextOperand(operands))
+			show(extractPDFTextOperand(operands, state.font))
 		case "TJ":
-			show(extractPDFTJText(operands))
+			show(extractPDFTJText(operands, state.font))
 		default:
 			if c := tok[0]; c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' {
 				break // an operator that does not matter here
@@ -1242,7 +1218,7 @@ func analyzeTextStream(stream []byte) []MultimodalDetection {
 			break
 		}
 	}
-	return detections
+	return pdfPageText{detections, all.String()}
 }
 
 // tokenizePDFLine splits PDF content into tokens.
@@ -1288,13 +1264,13 @@ func tokenizePDFLine(line string) []string {
 }
 
 // extractPDFTextOperand extracts text from Tj operands.
-func extractPDFTextOperand(operands []string) string {
+func extractPDFTextOperand(operands []string, font *pdfLetters) string {
 	for _, op := range operands {
 		if len(op) >= 2 && op[0] == '(' && op[len(op)-1] == ')' {
-			return decodePDFLiteralInStream(op[1 : len(op)-1])
+			return font.text(decodePDFLiteralInStream(op[1 : len(op)-1]))
 		}
 		if len(op) >= 2 && op[0] == '<' && op[len(op)-1] == '>' {
-			return decodePDFHexInStream(op[1 : len(op)-1])
+			return font.text(decodePDFHexInStream(op[1 : len(op)-1]))
 		}
 	}
 	return ""
@@ -1302,7 +1278,7 @@ func extractPDFTextOperand(operands []string) string {
 
 // extractPDFTJText joins the strings of a TJ array: [(text1) -100 (text2)].
 // A large step back between two strings is a space on the page.
-func extractPDFTJText(operands []string) string {
+func extractPDFTJText(operands []string, font *pdfLetters) string {
 	var result strings.Builder
 	for _, op := range operands {
 		if len(op) < 2 || op[0] != '[' {
@@ -1312,7 +1288,7 @@ func extractPDFTJText(operands []string) string {
 			if n, err := strconv.ParseFloat(item, 64); err == nil && n < -200 {
 				result.WriteByte(' ')
 			}
-			result.WriteString(extractPDFTextOperand([]string{item}))
+			result.WriteString(extractPDFTextOperand([]string{item}, font))
 		}
 	}
 	return result.String()
@@ -1334,16 +1310,16 @@ func decodePDFLiteralInStream(s string) string {
 			case '(', ')', '\\':
 				result = append(result, s[i])
 			default:
-				if s[i] >= '0' && s[i] <= '7' {
-					octal := string(s[i])
-					for j := 1; j < 3 && i+j < len(s) && s[i+j] >= '0' && s[i+j] <= '7'; j++ {
-						octal += string(s[i+j])
-						i++
+				if s[i] >= '0' && s[i] <= '7' { // up to three octal digits
+					value := int(s[i] - '0')
+					for range 2 {
+						if i+1 < len(s) && s[i+1] >= '0' && s[i+1] <= '7' {
+							i++
+							value = value*8 + int(s[i]-'0')
+						}
 					}
-					if val, err := strconv.ParseUint(octal, 8, 8); err == nil {
-						result = append(result, byte(val))
-					}
-				} else {
+					result = append(result, byte(value))
+				} else if s[i] != '\n' && s[i] != '\r' { // a string goes on in the next line
 					result = append(result, s[i])
 				}
 			}

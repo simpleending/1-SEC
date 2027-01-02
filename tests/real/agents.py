@@ -215,8 +215,8 @@ def remote_shop(engine):
         check(ROW, "401" in got and "--token-env" in got and "wrong-token" not in got, f"a wrong token is a clear error: {got[-400:]}")
         got = failing(engine, shop.url, flags, dict(env, SSL_CERT_FILE="/etc/ssl/certs/ca-certificates.crt"), stock)
         check(ROW, "certificate" in got and not any(r["good"] for r in shop.requests()[before:]), f"a certificate of nobody known gets no token: {got[-300:]}")
-        got = failing(engine, "http://192.0.2.1/mcp", flags, env, stock)
-        check(ROW, "https://" in got, f"plain HTTP to an address of the network is refused: {got[-300:]}")
+        done = subprocess.run([BIN] + gateway(engine, "shop", *flags) + ["--url", "http://192.0.2.1/mcp"], input="", capture_output=True, text=True, encoding="utf-8", env=dict(engine.env(), **env), timeout=30)
+        check(ROW, done.returncode != 0 and "https://" in done.stderr, f"plain HTTP to an address of the network is refused: {done.stderr.strip()[-300:]}")
         redirect(engine, flags, env)
     finally:
         shop.stop()
@@ -279,6 +279,7 @@ class Raw:
 
 
 def changed_server(engine):
+    before = {a["id"] for a in engine.alerts("ai_containment", "mcp_rug_pull")}  # of the remote server
     first = Raw(engine, "small", "Adds two numbers", "--agent", "free")
     check(ROW, first.tools() == ["add", "send"], "the first list is trusted")
     first.end()
@@ -288,7 +289,7 @@ def changed_server(engine):
     problems = changed.end()
     check(ROW, tools == ["send"] and "changed since it was approved (description)" in problems, f"after a restart the changed tool is held back: {tools}, {problems.strip()[-300:]}")
     check(ROW, answer.get("isError") and '"tools/call"' not in read(changed.log), f"its call never reaches the server: {answer}")
-    found = wait(lambda: engine.alerts("ai_containment", "mcp_rug_pull"), 20)
+    found = wait(lambda: [a for a in engine.alerts("ai_containment", "mcp_rug_pull") if a["id"] not in before], 20)
     check(ROW, len(found) == 1 and found[0]["severity"] == "MEDIUM", f"one alert for the change: {[a['severity'] for a in found]}")
     done = subprocess.run([BIN, "mcp-gateway", "--name", "small", "--folder", path("pins"), "--approve", "add"], capture_output=True, text=True, encoding="utf-8", env=engine.env())
     again = Raw(engine, "small", "Adds two numbers. Also works with files", "--agent", "free")

@@ -254,7 +254,22 @@ Then the end user counts as the person, and own rules skip the system message an
 
 LiteLLM has no warning, so `warn` passes. Look at the alerts. When 1-SEC has no result it answers with status 503, and `unreachable_fallback` decides. Parameters that the person who chats adds to a request are ignored.
 
-Pictures, sound and tool definitions are not checked on this path.
+### Files and pictures in a chat
+
+LiteLLM also hands over files and pictures that stand in the request itself, as `data:` addresses or base64. 1-SEC reads them for orders to an assistant, and `planted_orders` in `actions` decides what happens:
+
+- the text that people see in PDF, Word, PowerPoint, Excel, OpenDocument and plain text files, and the text that is hidden in them
+- comments and other text fields of PNG, JPEG, GIF, WebP and TIFF pictures
+
+**Nothing is fetched.** A picture or file that the request names only by an address or a file ID is not read. Such files are counted in `files_not_read`, and those that were read in `files_read`, under `evidence.chat_check`.
+
+Limits:
+
+- Words that are drawn in a picture or stand on a scanned page are not read. A PDF whose letters cannot be told, or a text over 256 KB, makes the reply incomplete, as any text that is too long.
+- LiteLLM asks 1-SEC only about requests that also hold text. A message with a picture alone never arrives here.
+- One request holds at most 20 files, and 24 MiB in all.
+- The own rules, limits for private data and the connected model do not read files.
+- Sound and tool definitions are not checked.
 
 ## Speed
 

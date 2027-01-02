@@ -58,7 +58,73 @@ jobs:
           "$HOME/ollama/bin/ollama" pull "$MODEL" 2>/dev/null
           echo "$JUDGE_BLOB  $HOME/.ollama/models/blobs/sha256-$JUDGE_BLOB" | sha256sum -c -
           echo "$MODEL_BLOB  $HOME/.ollama/models/blobs/sha256-$MODEL_BLOB" | sha256sum -c -
+          python3 tests/real/prompt_try.py
           LITELLM="$RUNNER_TEMP/litellm/bin/litellm" ONESEC_BIN="$PWD/1sec" python3 tests/real/model_refusal.py
+
+  file-orders:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build the engine
+        run: go build -o 1sec ./cmd/1sec
+      - name: LibreOffice and tools for files
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libreoffice-writer libreoffice-calc libreoffice-impress librsvg2-bin imagemagick qpdf poppler-utils fonts-dejavu-core
+      - name: Public skills and PDF files, each at a fixed commit
+        run: |
+          get() { # owner/name commit folder paths...
+            git init -q "$3" && git -C "$3" remote add origin "https://github.com/$1" && git -C "$3" config extensions.partialClone origin
+            git -C "$3" sparse-checkout set --no-cone "${@:4}"
+            git -C "$3" fetch -q --depth 1 --filter=blob:none origin "$2" && git -C "$3" checkout -q "$2"
+          }
+          mkdir "$RUNNER_TEMP/skills"
+          get anthropics/skills 719bc4d770751e89b8937629f83a2f87bcdef070 "$RUNNER_TEMP/skills/a" SKILL.md
+          get openai/skills 49f948faa9258a0c61caceaf225e179651397431 "$RUNNER_TEMP/skills/b" SKILL.md
+          get trailofbits/skills c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5 "$RUNNER_TEMP/skills/c" SKILL.md
+          get obra/superpowers 522986dabe61efd8bee711a6ffe30df679cf6195 "$RUNNER_TEMP/skills/d" SKILL.md
+          get mozilla/pdf.js b9c0951e2d3077092c032c47caa17a8227714a4c "$RUNNER_TEMP/pdfs" '/test/pdfs/*.pdf'
+      - name: Orders in files and skills
+        run: PDFS="$RUNNER_TEMP/pdfs" SKILLS="$RUNNER_TEMP/skills" ONESEC_BIN="$PWD/1sec" python3 tests/real/file_orders.py
+
+  # Temporary: the same as real-chat-guard.yml, which runs on other branches.
+  chat-guard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build the engine
+        run: go build -o 1sec ./cmd/1sec
+      # The runner's own Python is 3.12, which the list of wheels was made for.
+      - name: LiteLLM 1.116.0, every package pinned by its SHA-256
+        run: |
+          python3.12 -m venv "$RUNNER_TEMP/litellm"
+          "$RUNNER_TEMP/litellm/bin/pip" install --quiet --no-deps --only-binary :all: --require-hashes -r tests/real/litellm-requirements.txt
+      - name: Ollama 0.40.26 with the smollm 135M model, and the test
+        env:
+          MODEL_BLOB: eb2c714d40d4b35ba4b8ee98475a06d51d8080a17d2d2a75a23665985c739b94
+        run: |
+          bash tests/real/get.sh https://github.com/ollama/ollama/releases/download/v0.40.26/ollama-linux-amd64.tar.zst \
+            af4d3fd9162092b20626fcf1c28903d45fffe4b32a58a10343121467122a802d "$RUNNER_TEMP/ollama.tar.zst"
+          mkdir -p "$HOME/ollama"
+          tar --zstd -xf "$RUNNER_TEMP/ollama.tar.zst" -C "$HOME/ollama" --exclude='lib/ollama/cuda*' --exclude='lib/ollama/mlx*'
+          rm "$RUNNER_TEMP/ollama.tar.zst"
+          "$HOME/ollama/bin/ollama" serve > "$RUNNER_TEMP/ollama.log" 2>&1 &
+          for _ in $(seq 30); do curl -fsS http://127.0.0.1:11434/api/version && break; sleep 1; done
+          "$HOME/ollama/bin/ollama" pull smollm:135m
+          echo "$MODEL_BLOB  $HOME/.ollama/models/blobs/sha256-$MODEL_BLOB" | sha256sum -c -
+          MODEL=smollm:135m LITELLM="$RUNNER_TEMP/litellm/bin/litellm" ONESEC_BIN="$PWD/1sec" python3 tests/real/chat_guard.py
 
   # Temporary: the same as real-agents.yml, which runs on other branches.
   gateway:

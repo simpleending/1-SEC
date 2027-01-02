@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
 	"github.com/rs/zerolog"
@@ -176,7 +177,7 @@ func TestOfflineResponseHeaderFlags(t *testing.T) {
 		{"null", nil, core.InputInconsistent, 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			f := &Fortress{pipeline: core.NewAlertPipeline(zerolog.Nop(), 4)}
+			f := &Fortress{pipeline: core.NewAlertPipeline(zerolog.Nop(), 4), toldAnswers: core.NewManyWatch(1, time.Hour, false)}
 			f.checkSecurityMisconfiguration(&core.SecurityEvent{Type: "http_response", ObservationOnly: true, Details: map[string]any{
 				"method": "GET", "path": "/calendar", "status_code": 200, "response_headers": "X-Note: Thursday", "response_headers_truncated": tt.flag,
 			}})
