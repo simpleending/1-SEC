@@ -187,6 +187,8 @@ cloud_ransom: T1486
 cloud_region_spread: T1496, T1535
 cloud_rights_unknown: T1098
 cloud_secrets_read: T1555.006
+cluster_first_look: -
+cluster_setting: -
 code_repositories_copied: T1213.003
 compliance_failure: -
 config_drift: -

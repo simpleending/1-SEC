@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/1sec-project/1sec/internal/clustercheck"
 	"github.com/1sec-project/1sec/internal/filecheck"
@@ -88,6 +89,7 @@ func cmdCheckGitHub(o fileCheckOptions) {
 
 // finishFileCheck compares, writes and ends the command.
 func finishFileCheck(o fileCheckOptions, report *filecheck.Report, title string) {
+	report.Made = time.Now().UTC().Truncate(time.Second)
 	if o.newOnly != "" {
 		f, err := os.Open(o.newOnly)
 		if err != nil {

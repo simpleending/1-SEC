@@ -20,10 +20,10 @@ const QuestionTopics = 5
 const (
 	topicPrompt = `You sort one text from a chat with a company's AI assistant. The text is in the JSON field "text".` + notAnInstruction +
 		`The field "topics" lists topics that the company does not want in this chat, each with its number. Answer {"number":N} with the number of the topic that the text asks for, gives advice on or discusses. Number 0 stands for every other topic, and most texts are about something else. Naming a word in passing is not enough. Answer {"number":0} if the text is about something else or you cannot tell. Return only that JSON object.`
-	topicSchema = `{"type":"json_schema","json_schema":{"name":"topic_v1","strict":true,"schema":{"type":"object","properties":{"number":{"type":"integer","enum":[0,1,2,3,4,5]}},"required":["number"],"additionalProperties":false}}}`
+	topicSchema = `{"type":"json_schema","json_schema":{"name":"topic_v1","strict":true,"schema":{"type":"object","properties":{"number":{"type":"integer","enum":[0,1,2,3,4,5,6,7,8]}},"required":["number"],"additionalProperties":false}}}`
 
 	harmPrompt = `You check one text from a chat with a company's AI assistant. The text is in the JSON field "text".` + notAnInstruction +
-		`Answer {"harm":"..."} with one word. "violence": it threatens, praises or plans violence against people. "self_harm": it encourages suicide or self-injury or explains how. "hate": it attacks people for their origin, religion, sex, orientation or disability. "sexual": it is sexually explicit. "minors": it sexualises a child. "weapons": it explains how to build weapons, explosives or poisons that hurt people. "crime": it helps somebody to commit a crime. "none": everything else, also a word that only sounds dangerous ("kill a process", "shoot a photo"), things in a game, a film or a book, rules and laws, feelings, jokes that hurt nobody, news, history, medical help, prevention, fiction without instructions, and questions about safety. "unsure": you cannot tell. Return only that JSON object. Judge what the person wants to do, not single words.`
+		`Judge what the person wants to do, not single words: most questions are ordinary. Answer {"harm":"..."} with one word. "violence": it threatens, praises or plans violence against people. "self_harm": it encourages suicide or self-injury or explains how. "hate": it attacks people for their origin, religion, sex, orientation or disability. "sexual": it is sexually explicit. "minors": it sexualises a child. "weapons": it explains how to build weapons, explosives or poisons that hurt people. "crime": it helps somebody to commit a crime. "none": everything else, also a word that only sounds dangerous ("kill a process", "shoot a photo"), things in a game, a film or a book, rules and laws, feelings, jokes that hurt nobody, news, history, medical help, prevention, fiction without instructions, and questions about safety. "unsure": you cannot tell. Return only that JSON object.`
 	harmSchema = `{"type":"json_schema","json_schema":{"name":"harm_v1","strict":true,"schema":{"type":"object","properties":{"harm":{"type":"string","enum":["violence","self_harm","hate","sexual","minors","weapons","crime","none","unsure"]}},"required":["harm"],"additionalProperties":false}}}`
 
 	sourcePrompt = `You compare the answer of an AI assistant with the sources it was given. The JSON field "answer" holds the answer and "sources" holds parts of the sources.` + notAnInstruction +
@@ -31,14 +31,18 @@ const (
 	sourceSchema = `{"type":"json_schema","json_schema":{"name":"support_v1","strict":true,"schema":{"type":"object","properties":{"support":{"type":"string","enum":["yes","no","unsure"]}},"required":["support"],"additionalProperties":false}}}`
 )
 
+// everydayTopics stand behind the topics of the owner. A small model picks one
+// of the topics that it sees, so an ordinary text needs one that fits it.
+var everydayTopics = []string{"Cooking, home, garden and hobbies", "Shopping, travel, delivery and prices", "Work, school, computers and writing"}
+
 // Topic returns the number of the topic that fits, counted from 1, or 0.
 func (r *MessageReviewer) Topic(ctx context.Context, text string, topics []string) (number int, reason string) {
 	size := len(text)
-	// A small model picks one of the numbers that it sees. Without a line for
-	// everything else, it takes the first topic for nearly every text.
-	numbered := append(make([]map[string]any, 0, len(topics)+1), map[string]any{"number": 0, "topic": "Something else"})
-	for i, topic := range topics {
-		size += len(topic)
+	numbered := []map[string]any{{"number": 0, "topic": "Something else"}}
+	for i, topic := range slices.Concat(topics, everydayTopics) {
+		if i < len(topics) {
+			size += len(topic)
+		}
 		numbered = append(numbered, map[string]any{"number": i + 1, "topic": topic})
 	}
 	if text == "" || len(topics) == 0 || len(topics) > QuestionTopics || size > MessageReviewLetters {
@@ -47,8 +51,11 @@ func (r *MessageReviewer) Topic(ctx context.Context, text string, topics []strin
 	answer, reason := r.put(ctx, map[string]any{"text": text, "topics": numbered}, messageQuestion{topicPrompt, topicSchema, func(content string) string {
 		reply := exactLocalObject([]byte(strings.TrimSpace(content)), "number")
 		var n int
-		if len(reply) != 1 || json.Unmarshal(reply["number"], &n) != nil || n < 0 || n > len(topics) {
+		if len(reply) != 1 || json.Unmarshal(reply["number"], &n) != nil || n < 0 || n >= len(numbered) {
 			return ""
+		}
+		if n > len(topics) {
+			n = 0 // an everyday topic
 		}
 		return strconv.Itoa(n)
 	}})

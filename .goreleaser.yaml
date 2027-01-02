@@ -27,6 +27,9 @@ builds:
   - <<: *agent-build
     id: 1sec-linux
     goos: [linux]
+    hooks:
+      post: # the deb and the rpm, from the same program as the archive; needs rpmbuild
+        - cmd: packaging/linux/build.sh "{{ .Path }}" "{{ .Version }}" "{{ .Arch }}" dist
 
 archives:
   - id: default
@@ -79,6 +82,9 @@ archives:
 
 checksum:
   name_template: "checksums.txt"
+  extra_files: &packages
+    - glob: ./dist/*.deb
+    - glob: ./dist/*.rpm
 
 sboms:
   - id: archives
@@ -118,5 +124,6 @@ release:
     owner: simpleending
     name: 1-sec
   draft: true
+  extra_files: *packages
   prerelease: auto
   name_template: "v{{.Version}}"

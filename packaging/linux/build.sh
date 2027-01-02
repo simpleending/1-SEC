@@ -14,7 +14,9 @@ repo=$(cd "$here/../.." && pwd)
 case "$version" in
   *[!0-9A-Za-z.-]* | [!0-9]* | "") stop "$version is not a version" ;;
 esac
-# 0.8.0-rc.1 comes before 0.8.0, which both formats write with a tilde.
+# 0.8.0-rc.1 comes before 0.8.0, which both formats write with a tilde. The
+# names of the files keep the dash, because GitHub changes a tilde in a name.
+name=$version
 version=$(printf %s "$version" | tr - '~')
 case "$arch" in
   amd64) rpm_arch=x86_64 machine=3e00 ;;
@@ -74,14 +76,14 @@ CONTROL
     tr -d '\r' <"$here/deb/$script" >"$deb/DEBIAN/$script"
     chmod 0755 "$deb/DEBIAN/$script"
   done
-  dpkg-deb --root-owner-group -Zxz --build "$deb" "$out/1sec_${version}_$arch.deb"
+  dpkg-deb --root-owner-group -Zxz --build "$deb" "$out/1sec_${name}_$arch.deb"
 fi
 
 if [ "$kind" != deb ]; then
   tr -d '\r' <"$here/1sec.spec" >"$work/1sec.spec"
   rpmbuild -bb --quiet --target "$rpm_arch-linux" \
     --define "_topdir $work/rpm" --define "_rpmdir $out" \
-    --define "_rpmfilename 1sec-$version.$rpm_arch.rpm" \
+    --define "_rpmfilename 1sec-$name.$rpm_arch.rpm" \
     --define "package_version $version" --define "staged $files" "$work/1sec.spec"
 fi
 ls -l "$out"

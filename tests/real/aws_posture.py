@@ -9,12 +9,19 @@ the one call that it does not have, the script checks that 1-SEC says "unknown".
 The Go test corrects two S3 answers of Moto that differ from the AWS
 documentation (see likeS3 in awsposture_imitation_test.go).
 
+Two small servers here stand in for what Moto lacks: the report on used rights,
+and the services that give keys to an EC2 machine or a container. The AWS library
+for Python reads both first, so their form is the one that it expects.
+
 Needs: a venv with moto-requirements.txt, the AWS CLI, the test binary of
-internal/collect in ONESEC_COLLECT_TEST, and 123456789012.localhost in
+internal/collect in ONESEC_COLLECT_TEST, the program in ONESEC_BIN, and 123456789012.localhost in
 /etc/hosts (the AWS CLI puts the account in front of the host for S3 Control).
 No AWS account and no real key: everything stays on 127.0.0.1.
 """
+import datetime
 import gzip
+import http.client
+import http.server
 import io
 import json
 import os
@@ -22,7 +29,10 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import urllib.parse
+import uuid
 import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -154,14 +164,15 @@ def build():
     return made
 
 
-def scan(name, days=0, state=""):
+def scan(name, days=0, state="", port=PORT, base=None, **more):
     out = os.path.join(WORK, name + ".json")
-    env = ENV | {"ONESEC_TEST_AWS_ENDPOINT": f"http://127.0.0.1:{PORT}", "ONESEC_TEST_AWS_OUT": out, "ONESEC_TEST_AWS_DAYS": str(days), "ONESEC_TEST_AWS_STATE": state}
+    env = (base or ENV) | more | {"ONESEC_TEST_AWS_ENDPOINT": f"http://127.0.0.1:{port}", "ONESEC_TEST_AWS_OUT": out, "ONESEC_TEST_AWS_DAYS": str(days), "ONESEC_TEST_AWS_STATE": state}
     done = subprocess.run([TEST, "-test.run", "^TestAWSPostureAgainstAnImitation$", "-test.v"], env=env, capture_output=True, text=True, timeout=300)
     if done.returncode or not os.path.exists(out):
         raise RuntimeError(f"scan {name} failed: {(done.stdout + done.stderr)[-3000:]}")
     with open(out, encoding="utf-8") as f:
         result = json.load(f)
+    result["text"] = json.dumps(result) + done.stdout + done.stderr
     result["Alerts"] = result["Alerts"] or []  # Go writes an empty list as null
     result["open"] = {(f["finding"], f["resource"]) for f in result["Status"]["open"]}
     result["checks"] = {c["finding"]: c for c in result["Status"]["checks"]}
@@ -277,6 +288,8 @@ def rows(made):
     later = scan("later", days=100)
     want_old = {"unused_access_key", "unused_console_password"}
     lib.check("keys and passwords that nobody uses are found later", want_old <= {f[0] for f in later["open"]}, sorted({f[0] for f in later["open"]} & want_old))
+    unused(later)
+    sign_in(first)
 
     # The real AWS CLI accepts every command of the list. This checks names and
     # required values, and sends nothing.
@@ -299,6 +312,7 @@ def rows(made):
 
     fix(first, later, made)
     after = scan("after", state=state)
+    compliance(first, after)
     left = after["open"]
     # No API switches on a second factor for the root user, and Moto answers with
     # every disk snapshot, shared or not.
@@ -311,6 +325,181 @@ def rows(made):
     lib.check("the disk snapshot is not shared any more", not groups, groups)
     late = scan("late-after", days=100)
     lib.check("unused keys and passwords are gone", not want_old & {f[0] for f in late["open"]}, "switched off")
+
+
+class Answers(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def send(self, status, text, kind="text/plain"):
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(text)))
+        self.end_headers()
+        self.wfile.write(text if isinstance(text, bytes) else text.encode())
+
+
+def serve(handler):
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, server.server_address[1]
+
+
+def unused(later):
+    """The report on used rights. Moto does not have it, so it comes from here."""
+    days = 100
+    alone = scan("unused-without-report", days=days, ONESEC_TEST_AWS_UNUSED="1")["checks"]["unused_rights"]
+    lib.check("unused_rights without the report is unknown and names the call", alone["result"] == "unknown" and "iam:GenerateServiceLastAccessedDetails" in alone.get("failed_calls", []) + alone.get("refused_calls", []), alone)
+    lib.check("without the setting the check is left out", "unused_rights" not in later["checks"], "later")
+    # boss used nothing, own used one of three services, server used all of them.
+    use = {"user/boss": {"s3": None, "ec2": 200, "iam": None}, "role/own": {"s3": 3, "ec2": 120, "iam": None}, "role/server": {"s3": 1, "ec2": 2, "iam": 3}}
+    jobs, looked, asked = {}, {}, []
+
+    class WithReport(Answers):
+        def relay(self):
+            data = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            form = dict(urllib.parse.parse_qsl(data.decode(errors="replace"))) if self.command == "POST" else {}
+            space = 'xmlns="https://iam.amazonaws.com/doc/2010-05-08/"'
+            if form.get("Action") == "GenerateServiceLastAccessedDetails":
+                job = str(uuid.uuid4())
+                jobs[job] = form["Arn"].split(":", 5)[5]
+                asked.append(jobs[job])
+                return self.send(200, f"<GenerateServiceLastAccessedDetailsResponse {space}><GenerateServiceLastAccessedDetailsResult><JobId>{job}</JobId></GenerateServiceLastAccessedDetailsResult><ResponseMetadata><RequestId>x</RequestId></ResponseMetadata></GenerateServiceLastAccessedDetailsResponse>", "text/xml")
+            if form.get("Action") == "GetServiceLastAccessedDetails":
+                job = form["JobId"]
+                looked[job] = looked.get(job, 0) + 1
+                today = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=days)
+                stamp = lambda ago: (today - datetime.timedelta(days=ago)).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
+                rows = "".join(f"<member><ServiceName>{n}</ServiceName>" + (f"<LastAuthenticated>{stamp(ago)}</LastAuthenticated>" if ago else "") + f"<ServiceNamespace>{n}</ServiceNamespace><TotalAuthenticatedEntities>{1 if ago else 0}</TotalAuthenticatedEntities></member>"
+                               for n, ago in use.get(jobs[job], {"s3": 1}).items())
+                state = "COMPLETED" if looked[job] > 1 else "IN_PROGRESS"
+                return self.send(200, f"<GetServiceLastAccessedDetailsResponse {space}><GetServiceLastAccessedDetailsResult><JobStatus>{state}</JobStatus><JobCreationDate>{stamp(0)}</JobCreationDate><JobCompletionDate>{stamp(0)}</JobCompletionDate>"
+                                 f"<ServicesLastAccessed>{rows if looked[job] > 1 else ''}</ServicesLastAccessed><IsTruncated>false</IsTruncated></GetServiceLastAccessedDetailsResult><ResponseMetadata><RequestId>x</RequestId></ResponseMetadata></GetServiceLastAccessedDetailsResponse>", "text/xml")
+            moto = http.client.HTTPConnection("127.0.0.1", PORT, timeout=60)
+            moto.request(self.command, self.path, body=data, headers=dict(self.headers.items()))
+            answer = moto.getresponse()
+            self.send(answer.status, answer.read(), answer.getheader("Content-Type") or "text/xml")
+            moto.close()
+
+        do_GET = do_POST = do_PUT = relay
+
+    server, port = serve(WithReport)
+    try:
+        iam = boto3.client("iam", endpoint_url=f"http://127.0.0.1:{port}")
+        job = iam.generate_service_last_accessed_details(Arn=f"arn:aws:iam::{ACCOUNT}:role/own")["JobId"]
+        iam.get_service_last_accessed_details(JobId=job)
+        report = iam.get_service_last_accessed_details(JobId=job)
+        seen = {s["ServiceNamespace"]: "LastAuthenticated" in s for s in report["ServicesLastAccessed"]}
+        lib.check("the AWS library for Python reads the same report", report["JobStatus"] == "COMPLETED" and seen == {"s3": True, "ec2": True, "iam": False}, seen)
+        asked.clear()
+        found = scan("unused", days=days, port=port, ONESEC_TEST_AWS_UNUSED="1")
+    finally:
+        server.shutdown()
+    own = {f["resource"]: (f["severity"], f["detail"]) for f in found["Status"]["open"] if f["finding"] == "unused_rights"}
+    lib.check("only users and roles with broad rights are asked about", sorted(asked) == sorted(use), asked)
+    lib.check("who used nothing is Medium, who used one service of three is Low, who used all is quiet",
+              set(own) == {"user/boss", "role/own"} and own["user/boss"][0] == "MEDIUM" and own["role/own"][0] == "LOW" and "only 1 of 3" in own["role/own"][1] and "s3" in own["role/own"][1], own)
+    lib.check("the other findings are the same as without the setting", {f for f in found["open"] if f[0] != "unused_rights"} == later["open"], len(found["open"]))
+
+
+def compliance(first, after):
+    """What `1sec compliance` says about the same results, before and after the fix."""
+    def report(status, code=200):
+        class Engine(Answers):  # only hands over what the scan found
+            def do_GET(self):
+                reply = {"/api/v1/modules": {"modules": []}, "/api/v1/alerts": {"alerts": []}, "/api/v1/status": {"aws_posture": [status]}}
+                self.send(code, json.dumps(reply.get(self.path.split("?")[0], {})), "application/json")
+        server, port = serve(Engine)
+        try:
+            done = lib.sh(lib.BIN, "compliance", "--framework", "soc2", "--json", "--port", str(port), "--api-key", "made-up", env=ENV)
+        finally:
+            server.shutdown()
+        return {line["id"]: line["settings"] for line in json.loads(done.stdout)["requirements"]}
+    before, fixed, silent = report(first["Status"]), report(after["Status"]), report({}, 503)
+    asks = {"CC6.1": {"user_without_mfa", "database_unencrypted", "bucket_policy_public"}, "CC6.6": {"open_ingress", "all_ports_open", "public_database"}, "CC7.1": {"imdsv1_allowed", "guardduty_off"}}
+    for requirement, faults in asks.items():
+        red, green = before[requirement][0], fixed[requirement][0]
+        lib.check(f"{requirement} names the planted faults with the date, and not after the fix",
+                  faults <= set(red["failed_checks"]) and red["checked_at"][:10] == time.strftime("%Y-%m-%d", time.gmtime()) and not faults & set(green["failed_checks"]) and green["pass"] > red["pass"], (red, green))
+        lib.check(f"{requirement}: without the engine there is no result and no pass", silent[requirement] == [], silent[requirement])
+    lib.check("a check that could not be made is unknown for CC6.1", before["CC6.1"][0]["unknown"] >= 1, before["CC6.1"][0]["unknown"])
+
+
+def sign_in(first):
+    """The same scan with the keys of a role, from each place that gives them."""
+    sts, iam = boto3.client("sts"), boto3.client("iam")
+    role = f"arn:aws:iam::{ACCOUNT}:role/reader"
+    iam.create_role(RoleName="reader", AssumeRolePolicyDocument=trust({"AWS": f"arn:aws:iam::{ACCOUNT}:root"}))
+    iam.attach_role_policy(RoleName="reader", PolicyArn="arn:aws:iam::aws:policy/ReadOnlyAccess")
+    secrets, calls, old_service = [], [], [False]
+
+    def new_keys():
+        keys = sts.assume_role(RoleArn=role, RoleSessionName="machine")["Credentials"]
+        secrets.extend([keys["AccessKeyId"], keys["SecretAccessKey"], keys["SessionToken"]])
+        return keys
+
+    class Keys(Answers):
+        """The instance service (only with a session token) and the address for containers."""
+        def give(self):
+            # The first keys last an hour. Whoever comes later gets longer ones.
+            hours = 1 if sum(c.endswith(("/reader", "/task")) for c in calls) < 1 else 4
+            until = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            keys = new_keys()
+            calls.append(f"GET {self.path}")
+            self.send(200, json.dumps({"Code": "Success", "LastUpdated": until, "Type": "AWS-HMAC", "AccessKeyId": keys["AccessKeyId"], "SecretAccessKey": keys["SecretAccessKey"], "Token": keys["SessionToken"], "Expiration": until}), "application/json")
+
+        def do_PUT(self):
+            calls.append(f"PUT {self.path}")
+            if old_service[0] or self.path != "/latest/api/token" or not 1 <= int(self.headers.get("X-aws-ec2-metadata-token-ttl-seconds") or 0) <= 21600:
+                return self.send(403, "")
+            self.send(200, "made-up-session")
+
+        def do_GET(self):
+            if self.path == "/task":
+                return self.give() if self.headers.get("Authorization") == "made-up-pass" else self.send(401, "")
+            if self.headers.get("X-aws-ec2-metadata-token") != "made-up-session":
+                calls.append(f"GET {self.path} without a session")
+                return self.send(401, "")
+            if self.path == "/latest/meta-data/iam/security-credentials/":
+                return self.send(200, "reader")
+            return self.give() if self.path == "/latest/meta-data/iam/security-credentials/reader" else self.send(404, "")
+
+    server, port = serve(Keys)
+    bare = {k: v for k, v in ENV.items() if k not in {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_EC2_METADATA_DISABLED"}}
+    stored = new_keys()
+    write("credentials", f"[default]\naws_access_key_id = other\naws_secret_access_key = other\n\n[reader]\naws_access_key_id = {stored['AccessKeyId']}\naws_secret_access_key = {stored['SecretAccessKey']}\naws_session_token = {stored['SessionToken']}\n")
+    write("token", "made.up.token")
+    write("pass", "made-up-pass")
+    secrets.extend(["made.up.token", "made-up-pass", "made-up-session"])
+    at = f"http://127.0.0.1:{port}"
+    ways = {
+        "role of the instance": {"AWS_EC2_METADATA_SERVICE_ENDPOINT": at},
+        "role of the container": {"AWS_CONTAINER_CREDENTIALS_FULL_URI": at + "/task", "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE": os.path.join(WORK, "pass")},
+        "role with a token file": {"AWS_WEB_IDENTITY_TOKEN_FILE": os.path.join(WORK, "token"), "AWS_ROLE_ARN": role},
+        "keys in a profile": {"AWS_PROFILE": "reader", "AWS_SHARED_CREDENTIALS_FILE": os.path.join(WORK, "credentials")},
+    }
+    try:
+        today = scan("with-fixed-keys")  # the role of this test is new since the first scan
+        for way, settings in ways.items():
+            env = bare | settings
+            who = subprocess.run([sys.executable, "-c", "import boto3; print(boto3.client('sts').get_caller_identity()['Arn'])"], env=env, capture_output=True, text=True, timeout=60)
+            lib.check(f"{way}: the AWS library for Python signs in there too", "assumed-role/reader/" in who.stdout, who.stdout.strip() or who.stderr[-600:])
+            calls.clear()
+            twice = way in {"role of the instance", "role of the container"}
+            got = scan(way.replace(" ", "-"), base=env, ONESEC_TEST_AWS_INSTANCE=at, ONESEC_TEST_AWS_LATER="120" if twice else "0")
+            lib.check(f"{way}: the same findings as with fixed keys", got["open"] == today["open"] and got["Status"].get("sign_in") == way, (got["Status"].get("sign_in"), sorted(got["open"] ^ today["open"])))
+            lib.check(f"{way}: no key or token is in the status, the alerts or the log", secrets and not [s for s in secrets if s in got["text"]], f"{len(secrets)} values looked for")
+            if twice:
+                lib.check(f"{way}: when the keys have ended, new ones are fetched", sum(c.endswith(("/reader", "/task")) for c in calls) == 2, calls)
+        lib.check("the instance service is never asked without a session token", not [c for c in calls if "without" in c], "IMDSv2")
+        calls.clear()
+        old_service[0] = True
+        done = subprocess.run([TEST, "-test.run", "^TestAWSPostureAgainstAnImitation$", "-test.v"], env=bare | {"ONESEC_TEST_AWS_ENDPOINT": f"http://127.0.0.1:{PORT}", "ONESEC_TEST_AWS_OUT": os.path.join(WORK, "none"), "ONESEC_TEST_AWS_INSTANCE": at}, capture_output=True, text=True, timeout=120)
+        lib.check("an instance service without session tokens gives nothing, and no result is no pass", done.returncode != 0 and set(calls) == {"PUT /latest/api/token"}, calls)
+    finally:
+        server.shutdown()
+        iam.detach_role_policy(RoleName="reader", PolicyArn="arn:aws:iam::aws:policy/ReadOnlyAccess")
+        iam.delete_role(RoleName="reader")
 
 
 def fix(first, later, made):

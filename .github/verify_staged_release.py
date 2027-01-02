@@ -31,6 +31,8 @@ def asset_names(tag):
         names["go"].update((archive, archive + ".sbom.json"))
         names["rust"].add(f"1sec-engine-{system}-{arch}" + (".exe" if windows else ""))
         names["bundles"].add(f"1sec-with-rust_{version}_{system}_{arch}.{ext}")
+    for arch, cpu in (("amd64", "x86_64"), ("arm64", "aarch64")):
+        names["go"].update((f"1sec_{version}_{arch}.deb", f"1sec-{version}.{cpu}.rpm"))
     return names
 
 

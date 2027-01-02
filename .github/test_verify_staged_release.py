@@ -24,8 +24,10 @@ class ReleaseReadbackTest(unittest.TestCase):
     def test_lists_exact_target_names(self):
         groups = asset_names(TAG)
         self.assertEqual({name: len(items) for name, items in groups.items()},
-                         {"go": 14, "rust": 8, "bundles": 8})
+                         {"go": 18, "rust": 8, "bundles": 8})
         self.assertIn("1sec_0.5.0_windows_arm64.zip.sbom.json", groups["go"])
+        self.assertIn("1sec_0.5.0_arm64.deb", groups["go"])
+        self.assertIn("1sec-0.5.0.x86_64.rpm", groups["go"])
         self.assertIn("1sec-engine-darwin-amd64", groups["rust"])
         self.assertIn("1sec-with-rust_0.5.0_linux_arm64.tar.gz", groups["bundles"])
         self.assertIn("sidecar-bundle-checksums.txt.sigstore.json", groups["bundles"])

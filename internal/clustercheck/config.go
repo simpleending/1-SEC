@@ -27,6 +27,7 @@ const maxConfig = 4 << 20
 type Options struct {
 	Kubeconfig string // one file; else KUBECONFIG, ~/.kube/config, or the account of this pod
 	Context    string // else the current one
+	Pod        bool   // only the account of this pod
 
 	podFolder string // for tests
 }
@@ -84,7 +85,9 @@ func connect(o Options) (*client, error) {
 		o.podFolder = inPod
 	}
 	files := []string{o.Kubeconfig}
-	if o.Kubeconfig == "" {
+	if o.Pod {
+		files = nil
+	} else if o.Kubeconfig == "" {
 		files = nil
 		for _, f := range filepath.SplitList(os.Getenv("KUBECONFIG")) {
 			// #nosec G703 -- the person names these files
@@ -104,6 +107,9 @@ func connect(o Options) (*client, error) {
 				Server: "https://" + net.JoinHostPort(os.Getenv("KUBERNETES_SERVICE_HOST"), os.Getenv("KUBERNETES_SERVICE_PORT")),
 				CA:     filepath.Join(o.podFolder, "ca.crt"),
 			}, userEntry{TokenFile: filepath.Join(o.podFolder, "token")})
+		}
+		if o.Pod {
+			return nil, errors.New("this program does not run in a pod that has the key of a service account")
 		}
 		return nil, errors.New("no kubeconfig was found. Name one with --kubeconfig")
 	}

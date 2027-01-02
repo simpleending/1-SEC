@@ -1,12 +1,13 @@
 # Scan a project, its history or a container image
 
-Three commands read files on this computer. They need no server and no account. Nothing they find is run, and no package manager is called.
+These commands read files on this computer. They need no server and no account. The first three run nothing that they find and call no package manager.
 
 | Command | What it reads |
 | --- | --- |
 | `1sec scan project <folder>` | Lock files, SBOMs and GitHub build files |
 | `1sec scan secrets <folder>` | Passwords and keys in files and in the Git history |
 | `1sec scan image <file>` | The packages of a container image saved with `docker save` |
+| `1sec scan install npm install ...` | What npm or pip would install, before it is installed |
 
 ## Known weaknesses and hostile packages
 
@@ -93,6 +94,51 @@ With `--usage`, 1-SEC reads your own Go, JavaScript, TypeScript, Python and Rust
 - Python packages are often imported under another name. 1-SEC knows the usual ones, such as `yaml` for PyYAML. Otherwise it looks for the name of the package.
 - The functions of Go come with the advisory data. Fetch data that is older than this version once more with `--update`.
 
+For Go, [govulncheck](https://go.dev/blog/govulncheck) of the Go project can follow calls through other packages. 1-SEC reads its output:
+
+```bash
+govulncheck -format json ./... > calls.json
+1sec scan project . --govulncheck calls.json
+```
+
+| Your source | Meaning |
+|---|---|
+| your code reaches `html.Parse`, from `main.go:12` | There is a way from your code to the weak function, maybe through other packages |
+| govulncheck sees no way from your code to it | The package is there, but no call was found. Calls that are made in an unusual way can be missed |
+
+A finding stays in the list either way. An answer for another version of a package is not used, and the output says for how many findings govulncheck says nothing. `--govulncheck` and `--usage` can be used together.
+
+### Names that look like a well-known package
+
+`1sec scan project` also compares the packages that you name yourself with the names of well-known ones, such as `lodahs` with `lodash`. It reads them from `package.json`, `pyproject.toml` and `requirements*.txt`. The list has some hundred names of npm and PyPI. A similar name is only a hint and changes the exit code only with `--fail-on low`. Most such packages are harmless.
+
+## Check packages before they are installed
+
+Many hostile packages do their harm while they are being installed. `1sec scan install` looks first:
+
+```bash
+1sec scan install --update npm install express
+1sec scan install --min-age-days 3 npm ci
+1sec scan install --update pip install -r requirements.txt
+```
+
+1. npm or pip says what it would install. npm works in a copy of your package files and starts no scripts. pip uses `--dry-run`.
+2. 1-SEC compares that list with the public lists, as `scan project` does.
+3. When a package is known as hostile, nothing is installed, and the exit code is 2. The same holds for releases younger than `--min-age-days` and for weaknesses at the level of `--fail-on`, which is `never` here if you do not set it.
+4. When something was not checked, such as a package from Git or when no list is on this computer, nothing is installed, and the exit code is 3. `--allow-unchecked` installs anyway.
+5. Otherwise your command runs, with the versions that were checked. Its exit code is passed on.
+
+Write the options of 1-SEC before `npm` or `pip`. `--check-only` stops after the check. `--update` fetches the public lists first; that of npm has 100 to 250 MB, so once a day is enough.
+
+Limits:
+
+- It knows hostile packages that somebody has already reported. `--min-age-days` helps against new ones, and then npm or PyPI is asked for the age.
+- Only `npm install`, `npm add`, `npm ci` and `pip install` (also as `python -m pip install`, pip 22.2 or newer) are understood. For others, such as Yarn, pnpm, Poetry and uv, write the lock file without installing and use `1sec scan project`.
+- pip has to run code of packages that only come as source, before it knows what they need. So they are refused. `--allow-source` allows them, and then that code runs before the check. Your own folder (`pip install .`) is built for the check. What pip fetches to build it is not checked, and a requirements file that itself says `--no-binary` can also make pip run such code.
+- npm can run code of a package that comes straight from Git while it looks at it.
+- With a `node_modules` folder but without a lock file, npm can keep other versions than the check saw. Keep a lock file.
+- It is no barrier: whoever calls npm or pip without it is not stopped.
+
 ## GitHub build files
 
 `1sec scan project` also reads `.github/workflows` and `action.yml` files. It reports:
@@ -121,12 +167,31 @@ Only GitHub files are read this way. Reusable workflows in other repositories ar
 
 ```bash
 1sec scan project . --sbom cyclonedx --sbom-file bom.json
+1sec scan project . --licenses
 1sec scan project . --allow-licenses MIT,Apache-2.0,BSD-3-Clause
 ```
 
 `--sbom` writes CycloneDX 1.6 or SPDX 2.3 in JSON. It lists what was read. Parts that were not read are missing from it and are named in the output.
 
-`--allow-licenses` takes SPDX names and can be repeated. A package under another licence gives exit code 2. `MIT OR GPL-3.0-only` passes when one side is allowed, `AND` needs both. Most lock files name no licence; those of npm, Composer and SBOMs can. A package without a licence, or with one in free words, is **not checked**. This is no legal advice.
+`--allow-licenses` takes SPDX names and can be repeated. A package under another licence gives exit code 2. `MIT OR GPL-3.0-only` passes when one side is allowed, `AND` needs both. `--licenses` only shows a list and changes no exit code. This is no legal advice.
+
+Most lock files name no licence. Then 1-SEC reads the copies that package managers keep on this computer, and sends nothing:
+
+| Packages | Where it looks |
+| --- | --- |
+| npm | `node_modules` of the project |
+| Python | `.venv` and `venv` of the project, and the active virtual environment |
+| Go | `vendor` of the project, and the module folder of Go. Run `go mod download` first |
+| Rust | The package folder of Cargo. Run `cargo fetch` first |
+| .NET | The package folder of NuGet |
+| Java | The folders of Maven and Gradle, with the parents of each package |
+
+With `--ask-registries`, npm, PyPI, RubyGems, crates.io, NuGet and Maven Central are asked for the licences that are still open. This is off by default, because the registries learn the names and versions of your packages. Go has no registry that names licences.
+
+- Go has only the text of the licence. 1-SEC knows the texts of the usual licences word for word. When something else stands in the file, such as an exception, a choice or a second text that it does not know, the licence stays **not known**. The JSON output says `license_from` for each package.
+- A name that fits several licences, such as "BSD" or "Apache Software License", counts as not known. With `--allow-licenses` such a package is **not checked**.
+- Several licence texts in one package count as all of them together. The text of the GPL does not say whether later versions are allowed too, so it counts as `-only`.
+- Only the licence of the package itself is read, not of code that somebody copied into it.
 
 ## Passwords and keys
 
@@ -164,7 +229,7 @@ docker save -o image.tar nginx:1.27
 1sec scan image image.tar --update
 ```
 
-It reads the packages of Debian, Ubuntu, Alpine, Red Hat, Rocky Linux, AlmaLinux, SUSE and openSUSE, and installed packages of npm, Python, Ruby, PHP, Java and Go programs. An OCI archive works as well. Options are the same as for `scan project`, without `--exclude` and `--trusted-action-owners`.
+It reads the packages of Debian, Ubuntu, Alpine, Red Hat, Rocky Linux, AlmaLinux, SUSE and openSUSE, and installed packages of npm, Python, Ruby, PHP, Java and Go programs. An OCI archive works as well. Options are the same as for `scan project`, without `--exclude`, `--usage`, `--govulncheck` and `--trusted-action-owners`.
 
 Limits:
 
@@ -174,7 +239,7 @@ Limits:
 - A Red Hat system on extended support (EUS) is compared with the repairs of the ordinary release. It can show a weakness that the extended support already repaired under another number.
 - The public data of Rocky Linux, AlmaLinux and SUSE often names no severity. Such a weakness counts as high.
 - A Java archive is known by the notes that Maven leaves in it. Others are listed as not checked. Programs in Rust and C are not recognised.
-- Layers packed with zstd are not read, nor is an image file that is packed as a whole. Unpack it first.
+- An image file that is packed as a whole is not read. Unpack it first.
 - One image in each file. At most 64 GB unpacked, another 16 GB from inside Java archives, and programs or Java archives up to 256 MB. The output names what was not checked.
 - A Python or Ruby package that came with a system package is judged by the advisories of the system, because the system repairs it without a new number. The output counts these.
 

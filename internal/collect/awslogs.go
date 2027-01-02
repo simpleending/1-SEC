@@ -15,7 +15,6 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -44,7 +43,7 @@ type AWSLogsCollector struct {
 	pollLoop
 	target, region, tag string
 	bucket, prefix      string
-	creds               awsCredentials
+	signIn              *awsSignIn
 	client              *http.Client
 	endpoint            string // tests only
 	now                 func() time.Time
@@ -107,8 +106,10 @@ func (c *AWSLogsCollector) prepare() error {
 	if regions, err := parseAWSRegions(c.region); err != nil || len(regions) != 1 {
 		return errors.New("aws_s3 needs the region of the bucket in region, such as eu-west-1. China and GovCloud are not supported")
 	}
-	var err error
-	if c.creds, err = awsKeys(); err != nil {
+	if c.signIn == nil {
+		c.signIn = newAWSSignIn(c.region)
+	}
+	if err := c.signIn.start(); err != nil {
 		return err
 	}
 	if err := loadPollState(c.stateFile, &c.state); err != nil {
@@ -123,21 +124,11 @@ func (c *AWSLogsCollector) prepare() error {
 	return nil
 }
 
-func awsKeys() (awsCredentials, error) {
-	creds := awsCredentials{os.Getenv("AWS_ACCESS_KEY_ID"), os.Getenv("AWS_SECRET_ACCESS_KEY"), os.Getenv("AWS_SESSION_TOKEN")}
-	if creds.accessKey == "" || creds.secretKey == "" {
-		return creds, errors.New("the environment variables AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY are required to read from AWS")
-	}
-	if strings.ContainsFunc(creds.accessKey+creds.sessionToken, func(r rune) bool { return r <= ' ' || r > '~' }) {
-		return creds, errors.New("AWS credentials in the environment contain spaces or invalid characters")
-	}
-	return creds, nil
-}
-
 func (c *AWSLogsCollector) Start(ctx context.Context, bus *core.EventBus, logger zerolog.Logger) error {
 	if err := c.prepare(); err != nil {
 		return err
 	}
+	logger.Info().Str("source", c.Name()).Str("sign_in", c.signIn.used()).Msg("reading AWS log files")
 	c.pollLoop.start(ctx, func(ctx context.Context) string { return c.poll(ctx, bus.PublishEvent, logger) })
 	return nil
 }
@@ -382,7 +373,11 @@ func (c *AWSLogsCollector) get(ctx context.Context, call awsCall, key string, qu
 		return nil, err
 	}
 	req.Host = host
-	signAWS(req, nil, c.creds, c.region, "s3", time.Now())
+	creds, err := c.signIn.keys(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w: %w", call, errNoAnswer, err)
+	}
+	signAWS(req, nil, creds, c.region, "s3", time.Now())
 	resp, err := c.client.Do(req)
 	if err != nil {
 		var urlErr *url.Error
@@ -394,7 +389,11 @@ func (c *AWSLogsCollector) get(ctx context.Context, call awsCall, key string, qu
 	if resp.StatusCode != http.StatusOK {
 		defer resp.Body.Close()
 		data, _ := core.ReadBoundedResponse(resp.Body, 64<<10)
-		return nil, &awsCallError{call: call, status: resp.StatusCode, code: awsErrorCode(resp.Header, data)}
+		refused := &awsCallError{call: call, status: resp.StatusCode, code: awsErrorCode(resp.Header, data)}
+		if refused.ended() {
+			c.signIn.forget(creds)
+		}
+		return nil, refused
 	}
 	return resp.Body, nil
 }

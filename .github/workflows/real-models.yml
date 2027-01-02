@@ -35,6 +35,8 @@ jobs:
           echo "torch==2.9.1+cpu --hash=sha256:39b3dff6d8fba240ae0d1bede4ca11c2531ae3b47329206512d99e17907ff74b" > "$RUNNER_TEMP/old.txt"
           "$RUNNER_TEMP/models-env/bin/pip" install -q --require-hashes --no-deps --only-binary :all: --target "$RUNNER_TEMP/old-torch" \
             --index-url https://download.pytorch.org/whl/cpu -r "$RUNNER_TEMP/old.txt"
+          python -m venv "$RUNNER_TEMP/tf-env"
+          "$RUNNER_TEMP/tf-env/bin/pip" install -q --require-hashes --no-deps --only-binary :all: -r tests/real/tensorflow-requirements.txt
       - name: Get the public models
         run: |
           mkdir "$RUNNER_TEMP/public" && cd "$RUNNER_TEMP/public"
@@ -49,7 +51,20 @@ jobs:
           minilm.onnx 4278337fd0ff3c68bfb6291042cad8ab363e1d9fbc43dcb499fe91c871902474 sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/onnx/model_qint8_avx512.onnx
           wine.joblib f163e61594190915171651609102ecf30a4dfa23a140f6d28cfa8f06dbda6952 julien-c/wine-quality/resolve/90ef3b74e2728ee35ac84e774fa34d8d7697c60c/sklearn_model.joblib
           LIST
+          while read -r name sum from; do
+            mkdir -p "$(dirname "$name")"
+            curl -fsSL --retry 3 -o "$name" "https://$from"
+            echo "$sum  $name" | sha256sum -c -
+          done <<'LIST'
+          resnet/saved_model.pb 71534964df01c009ccbcd902900bb1ecbb2d18cd6b7d4b78ae72fb3ba0561827 huggingface.co/linda014/HTP_Classification_Saved_Models/resolve/f88253741e66bdc4684a05024bcafe5213cd173c/Models/modelResNet50/saved_model.pb
+          resnet/keras_metadata.pb a7a3ea1259e714d51dc93e4ac910fabfee8190e1f8ce1b72da427d31fb793364 huggingface.co/linda014/HTP_Classification_Saved_Models/resolve/f88253741e66bdc4684a05024bcafe5213cd173c/Models/modelResNet50/keras_metadata.pb
+          bert1/saved_model.pb 64e5da474f824a8c67c8c8750c95a0bef62c3b41e00ef908e4f1727f2edf2943 raw.githubusercontent.com/tensorflow/tensorflow/fde59a78b2b7d95140bcbec4d704db5e07739a1a/tensorflow/cc/saved_model/testdata/bert1/saved_model.pb
+          half_plus_two/saved_model.pb 4e250217d66c0e9b532b9384bad32fafb6a286fec5a67e2e457925b994473daa raw.githubusercontent.com/tensorflow/tensorflow/fde59a78b2b7d95140bcbec4d704db5e07739a1a/tensorflow/cc/saved_model/testdata/half_plus_two/00000123/saved_model.pb
+          asset/saved_model.pb 1fd1d22913556f2cab68ebf061c6f6ce2621acf431089882612e20502618d362 raw.githubusercontent.com/tensorflow/tensorflow/fde59a78b2b7d95140bcbec4d704db5e07739a1a/tensorflow/cc/saved_model/testdata/AssetModule/saved_model.pb
+          table/saved_model.pb 0a749ec112922fb36ce41ad3e26f4ef96075cf1fcc99c243c05bb1ac4ad617e6 raw.githubusercontent.com/tensorflow/tensorflow/fde59a78b2b7d95140bcbec4d704db5e07739a1a/tensorflow/cc/saved_model/testdata/StaticHashTableModule/saved_model.pb
+          debug/saved_model_debug_info.pb 1a98391cec6662213b643b5a54f225a57ea022403025f4c8aa41c90739d01ddd raw.githubusercontent.com/tensorflow/tensorflow/fde59a78b2b7d95140bcbec4d704db5e07739a1a/tensorflow/cc/saved_model/testdata/VarsAndArithmeticObjectGraph/debug/saved_model_debug_info.pb
+          LIST
       - name: Read them all
         run: |
           go build -o 1sec ./cmd/1sec
-          PATH="$RUNNER_TEMP/models-env/bin:$PATH" ONESEC_BIN="$PWD/1sec" MODELS="$RUNNER_TEMP/public" OLD_TORCH="$RUNNER_TEMP/old-torch" python tests/real/model_files.py
+          PATH="$RUNNER_TEMP/models-env/bin:$PATH" ONESEC_BIN="$PWD/1sec" MODELS="$RUNNER_TEMP/public" TF_PYTHON="$RUNNER_TEMP/tf-env/bin/python" OLD_TORCH="$RUNNER_TEMP/old-torch" python tests/real/model_files.py

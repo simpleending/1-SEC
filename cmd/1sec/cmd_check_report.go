@@ -247,7 +247,11 @@ func awsReport(accounts []collect.AWSPostureReport) checkReport {
 	out := checkReport{ByCheck: true}
 	var names []string
 	for _, a := range accounts {
-		names = append(names, fmt.Sprintf("%s, read %s", cmp.Or(a.Account, "unknown account"), incidentTime(a.LastScan)))
+		name := cmp.Or(a.Account, "unknown account")
+		if a.SignIn != "" {
+			name += " (" + a.SignIn + ")"
+		}
+		names = append(names, fmt.Sprintf("%s, read %s", name, incidentTime(a.LastScan)))
 		titles := map[string]string{}
 		for _, c := range a.Checks {
 			titles[c.Finding] = c.Title

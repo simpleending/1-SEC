@@ -238,9 +238,15 @@ The engine looks when it starts and then on this schedule. The first run only le
 ```bash
 1sec compliance --framework pci        # or hipaa, soc2, nist, iso27001
 1sec compliance --framework nist --days 7 --json
+1sec compliance --framework soc2 --result files.json --result github.json
 ```
 
-For each requirement that 1-SEC can tell something about, this shows the related modules, whether they run and have received data, the related host check results and the number of alerts in the period.
+For each requirement that 1-SEC can tell something about, this shows the related modules, whether they run and have received data, the related host check results, the number of alerts in the period, and what the checks of settings found:
+
+- **AWS and clusters:** the last result of the running engine, when it has the sources [`aws_posture`](optional-checks.md#read-aws-account-settings) or [`cluster_posture`](deployment-check.md#let-the-engine-repeat-it).
+- **Files, GitHub and clusters without the engine:** results that you saved, for example with `1sec check --github owner/name --json --output github.json`.
+
+Each result stands with its date and the names of the checks that failed. Without any result the report says "no check was made (unknown)". A pass does not count when the result is older than the period (`--days`), has no date, or is not complete, or when the last look of the engine did not work. It is then unknown. What you accepted or skipped is counted apart, and is no pass.
 
 **This is supporting evidence, not proof of compliance.** An assessor decides what meets a requirement. Only a part of each framework is listed. The report names some gaps, and every requirement that is not listed is not covered.
 
@@ -254,4 +260,4 @@ Read it with these limits in mind:
 - Without a running engine, module states and alert counts are unknown, not zero.
 - The descriptions of the requirements are short and in our own words. Read the framework for the real text.
 
-The mapping is in `internal/compliance/mapping.go`, with the public source of each set of identifiers.
+The mapping is in `internal/compliance/mapping.go`, with the public source of each set of identifiers, and `settings.go` says which settings belong together. The identifiers of the CIS benchmarks are not used.

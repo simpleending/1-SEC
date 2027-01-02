@@ -1,7 +1,7 @@
 """`1sec check --files` and `--cluster` against the verdict of the real programs.
 
-Usage: files.py standards | cluster | docker | terraform. The first two need a
-throwaway cluster (kind) as the current context of kubectl.
+Usage: files.py standards | cluster | repeat | docker | evidence | terraform. The first three
+need a throwaway cluster (kind) as the current context of kubectl.
 """
 import copy
 import json
@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 
-from lib import BIN, check, run_row, sh, wait
+from lib import BIN, Engine, check, run_row, sh, wait
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 FOLDER = tempfile.mkdtemp(prefix="onesec-files-")
@@ -319,6 +319,109 @@ subjects: [{kind: ServiceAccount, name: onesec-few, namespace: kube-system}]
         check(row, done.returncode == 2 and want in done.stderr, f"{name}: exit {done.returncode}, {done.stderr.strip()[-200:]}")
 
 
+def repeat():
+    """The running engine repeats the check: one alert for a new fault, and none for an old one."""
+    row = "REPEAT"
+    with open(os.path.join(ROOT, "docs", "deployment-check.md"), encoding="utf-8") as f:
+        rules = re.search(r"```yaml\n(apiVersion: v1\nkind: ServiceAccount.*?)```", f.read(), re.S).group(1)
+    conf, token = account("onesec-check", rules)
+    namespace("repeat", "privileged")
+    quiet = copy.deepcopy(STRICT)
+    policy = {"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": {"name": "closed", "namespace": "repeat"}, "spec": {"podSelector": {}, "policyTypes": ["Ingress", "Egress"]}}
+    def pod(name, spec):
+        return {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": name, "namespace": "repeat"}, "spec": spec}
+    def bad(name, pid=True):
+        spec = copy.deepcopy(STRICT)
+        spec["hostPID"] = pid
+        spec["containers"][0]["securityContext"] = {"privileged": True}
+        return pod(name, spec)
+    for name, o in {"policy": policy, "quiet": pod("quiet", quiet), "old": bad("old")}.items():
+        kubectl("apply", "-f", write(f"repeat/{name}.yaml", o))
+
+    source = {"type": "cluster_posture", "log_path": conf}
+    engine = Engine({"cloud_posture": {}}, {"collectors": {"enabled": True, "state_dir": os.path.join(FOLDER, "state"), "sources": [source]}})
+    told = []
+
+    def look(what, restart=True):
+        """One look of the engine, and the alerts that it gave."""
+        if restart:
+            engine.stop()
+        engine.start()
+        def done():
+            status = engine.api("GET", "/api/v1/status")[1]
+            return status if (status.get("cluster_posture") or [{}])[0].get("state") in ("current", "partial") else None
+        status = wait(done, 120, 1)
+        if not status:
+            raise RuntimeError(f"{what}: no look within 2 minutes: {engine.tail()}")
+        wait(lambda: False, 4, 1)  # time for an alert too many
+        every = [a for a in engine.api("GET", "/api/v1/alerts?limit=500")[1]["alerts"] if a["type"].startswith("cluster_")]
+        new = [a for a in every if a["id"] not in told]
+        told.extend(a["id"] for a in new)
+        mine = {(r["check"], r["resource"]) for r in status["cluster_posture"][0]["open"]}
+        print(f"  {what}: state {status['cluster_posture'][0]['state']}, {status['cluster_posture'][0]['open_total']} open, alerts {[(a['type'], a['severity'], a['description'][:160]) for a in new]}", flush=True)
+        return new, mine, status["cluster_posture"][0], every
+
+    try:
+        new, mine, status, _ = look("first", restart=False)
+        once = {(c, r) for c, r in failed({"findings": [f for f in scan("--cluster", "--kubeconfig", conf)["findings"] if not f.get("system")]})}
+        check(row, status["state"] == "current" and status["open_total"] == len(once) and mine <= once, f"the engine has the same {len(once)} findings as the command")
+        check(row, [a["type"] for a in new] == ["cluster_first_look"] and "Pod repeat/old" in new[0]["description"], "the first look gives one alert with the worst")
+        told_by = sh(BIN, "compliance", "--framework", "soc2", "--json", "--port", str(engine.port), "--api-key", engine.key, env=engine.env())
+        line = {q["id"]: q["settings"] for q in json.loads(told_by.stdout)["requirements"]}["CC7.1"]
+        check(row, len(line) == 1 and "k8s-privileged" in line[0]["failed_checks"] and line[0]["pass"] > 0 and line[0].get("checked_at"), f"the compliance view has the result of the engine {line}")
+        new, *_ = look("same again")
+        check(row, not new, f"nothing new gives no alert, also after a restart {len(new)}")
+
+        kubectl("apply", "-f", write("repeat/quiet2.yaml", pod("quiet2", quiet)))
+        kubectl("apply", "-f", write("repeat/miner.yaml", bad("miner")))
+        new, mine, *_ = look("a privileged pod")
+        check(row, len(new) == 1 and new[0]["type"] == "cluster_setting" and "Pod repeat/miner" in new[0]["description"] and "k8s-privileged" in new[0]["description"] and "k8s-host-pid" in new[0]["description"] and str(new[0]["severity"]).upper() == "HIGH",
+              f"one alert names the new pod with both faults, and the pod without a fault has none {[a['title'] for a in new]}")
+        steps = new[0].get("mitigations") or [] if new else []
+        check(row, any("privileged" in s for s in steps), f"and says what to do {steps[:2]}")
+        kubectl("-n", "repeat", "delete", "pod", "miner", "--now")
+        new, mine, status, _ = look("the pod is gone")
+        gone = {(r["check"], r["resource"]) for r in status["resolved"]}
+        check(row, not new and not [r for _, r in mine if "miner" in r] and ("k8s-privileged", "Pod repeat/miner, container c") in gone, "the findings are closed without an alert")
+
+        kubectl("delete", "clusterrolebinding", "onesec-check")
+        engine.stop()
+        engine.start()
+        state = wait(lambda: next((s["state"] for s in engine.api("GET", "/api/v1/status")[1].get("remote_sources") or [] if s["kind"] == "cluster_posture" and s["state"] != "unknown"), None), 120, 1)
+        status = (engine.api("GET", "/api/v1/status")[1].get("cluster_posture") or [{}])[0]
+        check(row, state == "partial" and status.get("open_total") == len(once) and {c["result"] for c in status["checks"]} <= {"fail", "unknown"}, f"without its rights the findings stay open and no check passes: {state}, {status.get('open_total')} open")
+        kubectl("apply", "-f", os.path.join(FOLDER, "account", "onesec-check.yaml"))
+
+        engine.config["collectors"]["accepted_findings"] = [{"finding": f, "resource": "Pod repeat/guest", "reason": "a trial", "until": "2999-01-01"} for f in ("k8s-privileged", "k8s-host-pid")]
+        kubectl("apply", "-f", write("repeat/guest.yaml", bad("guest")))
+        new, mine, status, every = look("an accepted pod")
+        check(row, not [a for a in new if "guest" in a["description"] and ("k8s-privileged" in a["description"] or "k8s-host-pid" in a["description"])] and status["accepted_total"] == 2, f"accepted findings raise no alert and are counted {status['accepted_total']}")
+        with open(engine.log, errors="replace") as f, open(os.path.join(FOLDER, "state", os.listdir(os.path.join(FOLDER, "state"))[0])) as g:
+            text = f.read() + g.read() + json.dumps(every) + json.dumps(status)
+        check(row, token not in text, "the key of the account is in no log, state file, alert or status")
+    finally:
+        engine.stop()
+
+    pods = changed("serviceAccountName", "onesec-check")
+    config = {"server": {"host": "127.0.0.1", "port": 1780}, "bus": {"data_dir": "/tmp/bus"}, "collectors": {"enabled": True, "state_dir": "/tmp/state", "sources": [{"type": "cluster_posture", "log_path": "pod"}]}}
+    sh("docker", "build", "-q", "-t", "onesec-check:test", "-f", write("image/Dockerfile", f"FROM {IMAGE}\nCOPY 1sec /1sec\nUSER 10001\nENTRYPOINT [\"/1sec\"]\n"), os.path.dirname(BIN))
+    sh("kind", "load", "docker-image", "onesec-check:test")
+    pods.update(automountServiceAccountToken=True, restartPolicy="Never", volumes=[{"name": "tmp", "emptyDir": {}}])
+    pods["containers"][0].update(image="onesec-check:test", imagePullPolicy="Never", resources={"limits": {"memory": "512Mi"}}, volumeMounts=[{"name": "tmp", "mountPath": "/tmp"}],
+                                 env=[{"name": "HOME", "value": "/tmp"}, {"name": "ONESEC_API_KEY", "value": "only-for-this-trial-" + "0" * 12}],
+                                 command=["sh", "-c", "echo \"$CONFIG\" > /tmp/c.json; /1sec up --config /tmp/c.json --quiet --no-color"])
+    pods["containers"][0]["env"].append({"name": "CONFIG", "value": json.dumps(config)})
+    kubectl("apply", "-f", write("repeat/inside.yaml", {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "onesec-engine", "namespace": "kube-system"}, "spec": pods}))
+    kubectl("-n", "kube-system", "wait", "--for=condition=Ready", "pod/onesec-engine", "--timeout=120s")
+    def inside():
+        done = kubectl("-n", "kube-system", "exec", "onesec-engine", "--", "sh", "-c", 'wget -qO- --header "Authorization: Bearer $ONESEC_API_KEY" http://127.0.0.1:1780/api/v1/status', check_exit=False)
+        return (json.loads(done.stdout).get("cluster_posture") or [None])[0] if done.returncode == 0 and done.stdout.startswith("{") else None
+    status = wait(inside, 120, 2)
+    names = {r["resource"] for r in status["open"]} if status else set()
+    check(row, status and status["state"] == "current" and "Pod repeat/old, container c" in names, f"an engine in a pod uses the account of the pod: {status and (status['state'], status['open_total'])} {'' if status else kubectl('-n', 'kube-system', 'logs', 'onesec-engine', check_exit=False).stdout[-800:]}")
+    kubectl("-n", "kube-system", "delete", "pod", "onesec-engine", "--now")
+
+
 def docker():
     """The verdict about the user is that of the built image, and about secrets that of Docker."""
     row = "DOCKERFILE"
@@ -409,6 +512,32 @@ resource "aws_sns_topic_policy" "later" {
 """
 
 
+def evidence():
+    """`1sec compliance` with saved results: a fault is red, a right file is a pass, and no result is none."""
+    row = "COMPLIANCE"
+    def lines(*results):
+        done = sh(BIN, "compliance", "--framework", "iso27001", "--json", "--port", "1", "--timeout", "1s", *(x for r in results for x in ("--result", r)))
+        return {q["id"]: q["settings"] for q in json.loads(done.stdout)["requirements"]}
+    def saved(name, text):
+        folder = os.path.dirname(write(f"{name}/Dockerfile", text))
+        out = os.path.join(FOLDER, name + ".json")
+        sh(BIN, "check", "--files", folder, "--json", "--output", out, check_exit=False)
+        return out
+    bad, good = saved("bad-image", f"FROM {IMAGE}\nENV DB_PASSWORD=made-up-value-31\nRUN id\n"), saved("good-image", f"FROM {IMAGE}\nUSER 10001\nRUN id\n")
+    red, green, none = lines(bad)["A.8.9"], lines(good)["A.8.9"], lines()
+    check(row, len(red) == 1 and "docker-root-user" in red[0]["failed_checks"] and red[0].get("checked_at"), f"the planted fault is named {red}")
+    check(row, len(green) == 1 and not green[0]["failed_checks"] and green[0]["pass"] > 0, f"the right file has only passes {green}")
+    check(row, "docker-secret-value" in lines(bad)["A.5.17"][0]["failed_checks"], "the password in the file counts for the requirement about secrets")
+    check(row, none and not any(none.values()), "without a result there is no pass anywhere")
+    with open(good) as f:
+        old = json.load(f)
+    old["made_at"] = "2020-01-01T00:00:00Z"
+    stale = lines(write("old.json", old))["A.8.9"][0]
+    check(row, stale["pass"] == 0 and stale["unknown"] > 0 and stale["stale"], f"an old result is no pass {stale}")
+    both = lines(bad, good)["A.8.9"]
+    check(row, len(both) == 2, "two results stand side by side")
+
+
 def terraform():
     """A plan of the real program with the real AWS provider. No account is used."""
     row = "TERRAFORM"
@@ -435,4 +564,4 @@ def terraform():
 
 if __name__ == "__main__":
     name = sys.argv[1]
-    run_row(name.upper(), {"standards": standards, "cluster": cluster, "docker": docker, "terraform": terraform}[name])
+    run_row(name.upper(), {"standards": standards, "cluster": cluster, "repeat": repeat, "docker": docker, "evidence": evidence, "terraform": terraform}[name])

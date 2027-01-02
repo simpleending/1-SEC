@@ -1,6 +1,7 @@
 package exposure
 
 import (
+	"cmp"
 	"regexp"
 	"slices"
 	"strings"
@@ -30,6 +31,8 @@ var oldLicenses = map[string]string{
 
 var licenseWord = regexp.MustCompile(`^(?:DocumentRef-[A-Za-z0-9.-]+:)?[A-Za-z0-9][A-Za-z0-9.-]*\+?$`)
 
+var licenseSlash = regexp.MustCompile(` */ *`)
+
 // license is a parsed SPDX expression: a name, or a list joined by AND or OR.
 type license struct {
 	name, with string
@@ -40,9 +43,9 @@ type license struct {
 // parseLicense reads an SPDX expression. It gives nil for free text, which is
 // unknown and never guessed.
 func parseLicense(text string) *license {
-	// Older Rust packages write "MIT/Apache-2.0" for a choice.
-	if !strings.ContainsAny(text, " ()") {
-		text = strings.ReplaceAll(text, "/", " OR ")
+	// Older Rust packages write "MIT/Apache-2.0" or "MIT / Apache-2.0" for a choice.
+	if close := licenseSlash.ReplaceAllString(strings.TrimSpace(text), "/"); !strings.ContainsAny(close, " ()") {
+		text = strings.ReplaceAll(close, "/", " OR ")
 	}
 	words := strings.Fields(strings.NewReplacer("(", " ( ", ")", " ) ").Replace(text))
 	if len(words) == 0 || len(words) > 400 {
@@ -165,7 +168,7 @@ func (p *Project) CheckLicenses(list []string) []LicenseIssue {
 		if base, with, ok := strings.Cut(name, " WITH "); ok {
 			permitted[strings.ToLower(licenseName(base)+" WITH "+with)] = true
 		} else {
-			permitted[strings.ToLower(licenseName(name))] = true
+			permitted[strings.ToLower(cmp.Or(namedLicense(name), licenseName(name)))] = true
 		}
 	}
 	out, none, unread := []LicenseIssue{}, 0, 0
@@ -175,7 +178,7 @@ func (p *Project) CheckLicenses(list []string) []LicenseIssue {
 			none++
 			continue
 		}
-		l := parseLicense(pkg.License)
+		l := readLicense(pkg.License)
 		if l == nil && !permitted[strings.ToLower(pkg.License)] {
 			unread++
 			continue
@@ -185,10 +188,10 @@ func (p *Project) CheckLicenses(list []string) []LicenseIssue {
 		}
 	}
 	if none > 0 {
-		p.unchecked("", "%d packages name no licence in the files that were read", none)
+		p.unchecked("", "%d packages have no licence that is known here", none)
 	}
 	if unread > 0 {
-		p.unchecked("", "%d packages describe their licence in words that are no SPDX expression", unread)
+		p.unchecked("", "%d packages describe their licence in words that do not name one licence clearly", unread)
 	}
 	return out
 }

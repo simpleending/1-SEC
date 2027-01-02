@@ -22,9 +22,39 @@ import (
 // do when a package manager installs them. So only an option that is off by default
 // may ask.
 type Registries struct {
-	npm, pypi, gems string
-	now             func() time.Time
-	client          *http.Client
+	npm, pypi, gems, crates, nuget, maven string
+	now                                   func() time.Time
+	client                                *http.Client
+	pause                                 time.Duration // before a second request
+
+	parents answers // descriptions that several Java packages share
+}
+
+// answers keeps small files, so that they are fetched once.
+type answers struct {
+	mu   sync.Mutex
+	kept map[string][]byte
+}
+
+func (a *answers) load(key string, fetch func() ([]byte, error)) ([]byte, error) {
+	a.mu.Lock()
+	data, ok := a.kept[key]
+	a.mu.Unlock()
+	if ok {
+		return data, nil
+	}
+	data, err := fetch()
+	if err == nil && len(data) <= 256<<10 {
+		a.mu.Lock()
+		if a.kept == nil {
+			a.kept = map[string][]byte{}
+		}
+		if len(a.kept) < 2000 {
+			a.kept[key] = data
+		}
+		a.mu.Unlock()
+	}
+	return data, err
 }
 
 const (
@@ -36,15 +66,16 @@ const (
 
 // NewRegistries asks nobody yet.
 func NewRegistries() *Registries {
-	return &Registries{npm: "https://registry.npmjs.org", pypi: "https://pypi.org", gems: "https://rubygems.org", now: time.Now, client: &http.Client{
-		Timeout: 2 * time.Minute,
-		CheckRedirect: func(next *http.Request, before []*http.Request) error {
-			if len(before) > 3 || next.URL.Scheme != "https" || next.URL.Host != before[0].URL.Host {
-				return errors.New("the server sent the request somewhere else")
-			}
-			return nil
-		},
-	}}
+	return &Registries{npm: "https://registry.npmjs.org", pypi: "https://pypi.org", gems: "https://rubygems.org",
+		crates: "https://static.crates.io", nuget: "https://api.nuget.org", maven: "https://repo1.maven.org", now: time.Now, pause: 5 * time.Second, client: &http.Client{
+			Timeout: 2 * time.Minute,
+			CheckRedirect: func(next *http.Request, before []*http.Request) error {
+				if len(before) > 3 || next.URL.Scheme != "https" || next.URL.Host != before[0].URL.Host {
+					return errors.New("the server sent the request somewhere else")
+				}
+				return nil
+			},
+		}}
 }
 
 // YoungRelease is a release that is younger than wanted.
@@ -67,10 +98,6 @@ var (
 // YoungReleases lists the packages whose release is younger than age. What a
 // registry does not answer, and what comes from elsewhere, is not checked.
 func (p *Project) YoungReleases(ctx context.Context, r *Registries, age time.Duration) []YoungRelease {
-	type answer struct {
-		at  time.Time
-		err error
-	}
 	limit := r.now().Add(-age)
 	ask := []int{}
 	elsewhere, other := 0, map[string]bool{}
@@ -86,7 +113,28 @@ func (p *Project) YoungReleases(ctx context.Context, r *Registries, age time.Dur
 			ask = append(ask, i)
 		}
 	}
-	answers, fails := make([]answer, len(ask)), map[string]int{}
+	times, errs := eachRelease(p, ask, func(pkg *Package) (time.Time, error) { return r.published(ctx, pkg.Component, limit) })
+	out := []YoungRelease{}
+	for n, at := range times {
+		if pkg := &p.Packages[ask[n]]; errs[n] == nil && at.After(limit) {
+			out = append(out, YoungRelease{pkg.Scope, pkg.Name, pkg.Version, at.UTC(), pkg.Files, pkg.Dev})
+		}
+	}
+	slices.SortStableFunc(out, func(a, b YoungRelease) int { return b.Published.Compare(a.Published) })
+	p.noteFailures("the age", ask, errs)
+	if elsewhere > 0 {
+		p.unchecked("", "the age of %d releases is not known, because they come from a registry of your own, which is not asked", elsewhere)
+	}
+	if len(other) > 0 {
+		p.unchecked("", "the age of packages is only looked up for npm, PyPI and RubyGems, not for %s", strings.Join(slices.Sorted(maps.Keys(other)), ", "))
+	}
+	return out
+}
+
+// eachRelease asks for several packages at the same time. A registry that gives no
+// answer too often is not asked any more.
+func eachRelease[T any](p *Project, ask []int, question func(*Package) (T, error)) ([]T, []error) {
+	out, errs, fails := make([]T, len(ask)), make([]error, len(ask)), map[string]int{}
 	var mu sync.Mutex
 	var group sync.WaitGroup
 	next := make(chan int)
@@ -98,13 +146,12 @@ func (p *Project) YoungReleases(ctx context.Context, r *Registries, age time.Dur
 				down := fails[pkg.Scope] >= maxReleaseFails
 				mu.Unlock()
 				if down {
-					answers[n].err = errors.New("gave no answer too often")
+					errs[n] = errors.New("gave no answer too often")
 					continue
 				}
-				at, err := r.published(ctx, pkg.Component, limit)
-				answers[n] = answer{at, err}
+				out[n], errs[n] = question(pkg)
 				mu.Lock()
-				if err == nil || errors.Is(err, errNoRelease) {
+				if errs[n] == nil || errors.Is(errs[n], errNoRelease) {
 					fails[pkg.Scope] = 0
 				} else {
 					fails[pkg.Scope]++
@@ -118,21 +165,21 @@ func (p *Project) YoungReleases(ctx context.Context, r *Registries, age time.Dur
 	}
 	close(next)
 	group.Wait()
+	return out, errs
+}
 
-	out, missing, failed := []YoungRelease{}, []string{}, map[string][]string{}
-	for n, a := range answers {
+// noteFailures says for which packages a registry did not give what was asked.
+func (p *Project) noteFailures(what string, ask []int, errs []error) {
+	missing, failed := []string{}, map[string][]string{}
+	for n, err := range errs {
 		pkg := &p.Packages[ask[n]]
 		name := EcosystemName(pkg.Scope) + " " + pkg.Name + " " + pkg.Version
-		switch {
-		case errors.Is(a.err, errNoRelease):
+		if errors.Is(err, errNoRelease) {
 			missing = append(missing, name)
-		case a.err != nil:
-			failed[a.err.Error()] = append(failed[a.err.Error()], name)
-		case a.at.After(limit):
-			out = append(out, YoungRelease{pkg.Scope, pkg.Name, pkg.Version, a.at.UTC(), pkg.Files, pkg.Dev})
+		} else if err != nil {
+			failed[err.Error()] = append(failed[err.Error()], name)
 		}
 	}
-	slices.SortStableFunc(out, func(a, b YoungRelease) int { return b.Published.Compare(a.Published) })
 	some := func(names []string) string {
 		if len(names) > 5 {
 			return fmt.Sprintf("%s and %d more", strings.Join(names[:5], ", "), len(names)-5)
@@ -140,18 +187,11 @@ func (p *Project) YoungReleases(ctx context.Context, r *Registries, age time.Dur
 		return strings.Join(names, ", ")
 	}
 	if len(missing) > 0 {
-		p.unchecked("", "the age of %d releases is not known, because the public registry does not have them. They are private, or they were taken down: %s", len(missing), some(missing))
+		p.unchecked("", "%s of %d releases is not known, because the public registry does not have them. They are private, or they were taken down: %s", what, len(missing), some(missing))
 	}
 	for _, why := range slices.Sorted(maps.Keys(failed)) {
-		p.unchecked("", "the age of %d releases is not known (%s): %s", len(failed[why]), why, some(failed[why]))
+		p.unchecked("", "%s of %d releases is not known (%s): %s", what, len(failed[why]), why, some(failed[why]))
 	}
-	if elsewhere > 0 {
-		p.unchecked("", "the age of %d releases is not known, because they come from a registry of your own, which is not asked", elsewhere)
-	}
-	if len(other) > 0 {
-		p.unchecked("", "the age of packages is only looked up for npm, PyPI and RubyGems, not for %s", strings.Join(slices.Sorted(maps.Keys(other)), ", "))
-	}
-	return out
 }
 
 // published gives the time of a release. For one that is older than limit, it
@@ -287,7 +327,8 @@ func (r *Registries) short(ctx context.Context, address string, into any) error 
 	return nil
 }
 
-// ask sends one request, and a second one if the registry wants a pause.
+// ask sends one request, and a second one if the registry wants a pause or fails.
+// The servers of NuGet sometimes answer "not modified" although nobody asked that.
 func (r *Registries) ask(ctx context.Context, method, address string) (*http.Response, error) {
 	for try := 0; ; try++ {
 		request, err := http.NewRequestWithContext(ctx, method, address, nil)
@@ -309,10 +350,10 @@ func (r *Registries) ask(ctx context.Context, method, address string) (*http.Res
 		switch {
 		case answer.StatusCode == http.StatusNotFound || answer.StatusCode == http.StatusGone:
 			return nil, errNoRelease
-		case answer.StatusCode == http.StatusTooManyRequests && try == 0:
+		case try == 0 && (answer.StatusCode == http.StatusTooManyRequests || answer.StatusCode == http.StatusNotModified || answer.StatusCode >= 500):
 			select {
 			case <-ctx.Done():
-			case <-time.After(5 * time.Second):
+			case <-time.After(r.pause):
 			}
 		default:
 			return nil, fmt.Errorf("the registry answered %d", answer.StatusCode)

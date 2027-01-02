@@ -1,7 +1,6 @@
 package modelfile
 
 import (
-	"bytes"
 	"cmp"
 	"encoding/binary"
 	"encoding/json"
@@ -331,13 +330,14 @@ func varint(src *source) (uint64, error) {
 	return 0, atByte(src.pos, "a number that is too long")
 }
 
-func (o *onnx) walk(src *source, end int64, message string, depth int) error {
+// fields goes through one part of a file in the form of Protocol Buffers and
+// calls each for every field that has a length.
+func (s *scan) fields(src *source, end int64, depth int, form string, each func(field uint64, n int64) error) error {
 	if depth > 64 {
 		return errLimit
 	}
-	o.graphFound = o.graphFound || message == "graph"
 	for end < 0 && !src.done() || end >= 0 && src.pos < end {
-		if o.s.limits.Steps--; o.s.limits.Steps < 0 {
+		if s.limits.Steps--; s.limits.Steps < 0 {
 			return errLimit
 		}
 		start := src.pos
@@ -363,15 +363,71 @@ func (o *onnx) walk(src *source, end int64, message string, depth int) error {
 				}
 				return atByte(start, "a part that is longer than the file")
 			}
-			err = o.part(src, int64(n), onnxFields[message][tag>>3], depth)
+			err = each(tag>>3, int64(n))
+		case 3: // an old way to frame a part; the real libraries step over it
+			err = s.skipGroup(src, end, tag>>3, depth+1, form)
 		default:
-			err = atByte(start, "this is not ONNX")
+			err = atByte(start, "this is not %s", form)
 		}
 		if err != nil {
 			return err
 		}
 	}
+	if end >= 0 && src.pos > end {
+		return atByte(src.pos, "a part that is longer than its frame")
+	}
 	return nil
+}
+
+func (s *scan) skipGroup(src *source, end int64, number uint64, depth int, form string) error {
+	if depth > 64 {
+		return errLimit
+	}
+	for {
+		if s.limits.Steps--; s.limits.Steps < 0 {
+			return errLimit
+		}
+		start := src.pos
+		tag, err := varint(src)
+		if err != nil {
+			return err
+		}
+		switch tag & 7 {
+		case 0:
+			_, err = varint(src)
+		case 1:
+			err = src.skip(8)
+		case 5:
+			err = src.skip(4)
+		case 2:
+			var n uint64
+			if n, err = varint(src); err == nil && (n > 1<<50 || end >= 0 && int64(n) > end-src.pos) {
+				err = atByte(start, "a part that is longer than the file")
+			}
+			if err == nil {
+				err = src.skip(int64(n)) // #nosec G115 -- n is at most 1<<50, see above
+			}
+		case 3:
+			err = s.skipGroup(src, end, tag>>3, depth+1, form)
+		case 4:
+			if tag>>3 == number {
+				return nil
+			}
+			fallthrough
+		default:
+			err = atByte(start, "this is not %s", form)
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
+func (o *onnx) walk(src *source, end int64, message string, depth int) error {
+	o.graphFound = o.graphFound || message == "graph"
+	return o.s.fields(src, end, depth, "ONNX", func(field uint64, n int64) error {
+		return o.part(src, n, onnxFields[message][field], depth)
+	})
 }
 
 func (o *onnx) part(src *source, n int64, name string, depth int) error {
@@ -417,36 +473,5 @@ func (o *onnx) judgeExternal() {
 		} else if len(o.files) < maxMembers {
 			o.files[file] = true
 		}
-	}
-}
-
-// readTensorFlow searches a saved TensorFlow model for operations that reach
-// outside of the model. The model itself is not followed.
-func (s *scan) readTensorFlow(src *source, where string) {
-	s.add(NotRead, KindNotRead, where, "TensorFlow models are only searched for operations that run Python or use files; the rest is not read")
-	const overlap = 64
-	window := make([]byte, 1<<20)
-	kept := 0
-	for {
-		if s.limits.Unpacked -= int64(len(window)); s.limits.Unpacked < 0 {
-			s.failed(where, errLimit)
-			return
-		}
-		n, err := io.ReadFull(src.r, window[kept:])
-		part := window[:kept+n]
-		for op, does := range map[string]string{
-			"PyFunc": "runs a Python function", "PyFuncStateless": "runs a Python function", "EagerPyFunc": "runs a Python function",
-			"ReadFile": "reads a file", "WriteFile": "writes a file", "MatchingFiles": "lists files",
-		} {
-			// The operation of a step is field 2: a tag, a length, the name.
-			// #nosec G115 -- the names above are short
-			if bytes.Contains(part, append([]byte{0x12, byte(len(op))}, op...)) {
-				s.add(Review, KindCode, where, "it has the operation "+op+", which "+does)
-			}
-		}
-		if err != nil {
-			return
-		}
-		kept = copy(window, part[len(part)-overlap:])
 	}
 }

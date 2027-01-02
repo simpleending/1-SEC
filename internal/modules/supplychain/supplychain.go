@@ -845,7 +845,17 @@ func NewTyposquatDetector() *TyposquatDetector {
 }
 
 // neighbours are real packages whose names resemble a more popular one.
-var neighbours = map[string]bool{"preact": true, "tslint": true, "djongo": true, "scapy": true, "boto": true, "attr": true, "torchx": true, "nuxt": true}
+// Most come from the 5,000 most used packages of PyPI and from lock files of large projects.
+var neighbours = func() map[string]bool {
+	out := map[string]bool{}
+	for _, name := range strings.Fields(`preact tslint djongo scapy boto attr torchx nuxt
+		babylon commondir css-loader gaxios js-stringify lcov-parse load-esm pn react-dnd react-zdog ts-jest uvu
+		anysqlite cchardet dataset django-csp django-cte django-ses djangorestframework dydantic google-cloud-sql grapheme graphemeu httpx2 ipy moocore niquests
+		pathlib psycopg-c pyaml pyopengl python-sat tensorboardx tokenize-rt unicorn usort wand watchdog`) {
+		out[name] = true
+	}
+	return out
+}()
 
 // ecosystem turns the address of a public registry into its short name.
 func ecosystem(registry string) string {
@@ -869,10 +879,16 @@ func oneSlip(a, b string) bool {
 		if len(b) >= 8 {
 			return true
 		}
-		for i := 0; len(a) == len(b) && i < len(a)-1; i++ {
-			if a[i] != b[i] {
-				return a[i] == b[i+1] && a[i+1] == b[i]
-			}
+		return swapped(a, b)
+	}
+	return false
+}
+
+// swapped reports two letters in the wrong order.
+func swapped(a, b string) bool {
+	for i := 0; len(a) == len(b) && i < len(a)-1; i++ {
+		if a[i] != b[i] {
+			return a[i] == b[i+1] && a[i+1] == b[i]
 		}
 	}
 	return false
@@ -913,6 +929,18 @@ func (td *TyposquatDetector) Check(pkgName, registry string) string {
 		}
 	}
 	return ""
+}
+
+// LookAlike gives the well-known package of npm or PyPI that this name can be
+// mistaken for, or "". It is stricter than the check of package events: two other
+// letters are not enough, because long names often differ by two.
+func (td *TyposquatDetector) LookAlike(registry, name string) string {
+	known := td.Check(name, registry)
+	low := strings.ToLower(name)
+	if known == "" || levenshtein(low, known) == 2 && len(low) == len(known) && !swapped(low, known) && strings.ReplaceAll(low, "_", "-") != known {
+		return ""
+	}
+	return known
 }
 
 func levenshtein(a, b string) int {

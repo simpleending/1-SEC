@@ -21,13 +21,14 @@ const (
 )
 
 var packageScanOptions = []string{"fail-on=" + failLevels, "format=" + scanFormats, "json", "output=file", "data-dir=dir", "update", "max-data-days=text",
-	"allow-unchecked", "ignore-dev", "sbom=cyclonedx spdx", "sbom-file=file", "allow-licenses=text", "min-age-days=text"}
+	"allow-unchecked", "ignore-dev", "sbom=cyclonedx spdx", "sbom-file=file", "allow-licenses=text", "licenses", "ask-registries", "min-age-days=text"}
 
 var secondCommands = []secondCommand{
-	{"scan", "project", true, true, append(slices.Clone(packageScanOptions), "exclude=text", "trusted-action-owners=text", "usage")},
+	{"scan", "project", true, true, append(slices.Clone(packageScanOptions), "exclude=text", "trusted-action-owners=text", "usage", "govulncheck=file")},
 	{"scan", "secrets", true, true, []string{"fail-on=" + failLevels, "format=" + scanFormats, "json", "output=file", "history", "staged", "install-hook",
 		"known-findings=file", "write-known-findings=file", "reason=text", "allow-unchecked", "exclude=text"}},
 	{"scan", "image", false, true, packageScanOptions},
+	{"scan", "install", false, false, []string{"fail-on=" + failLevels, "data-dir=dir", "update", "max-data-days=text", "allow-unchecked", "min-age-days=text", "allow-source", "check-only"}},
 	{"service", "install", false, false, []string{"yes", "dry-run", "no-start", "full"}},
 	{"service", "uninstall", false, false, []string{"yes", "dry-run", "purge"}},
 	{"service", "status", false, false, []string{"json"}},

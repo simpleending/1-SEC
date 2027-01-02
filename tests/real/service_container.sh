@@ -18,5 +18,5 @@ echo "container: $(docker exec service sh -c '. /etc/os-release; echo "$PRETTY_N
 inside() { docker exec -e GITHUB_ACTIONS=true -e PYTHONDONTWRITEBYTECODE=1 -w /root service python3 /work/tests/real/service.py "$@"; }
 failed=0
 inside /work/1sec service /work/1sec-new || failed=1
-inside /work/dist/1sec-0.7.90.x86_64.rpm packages /work/dist/1sec-0.7.91.x86_64.rpm || failed=1
+inside /work/old/1sec-0.7.90.x86_64.rpm packages "/work/$(ls dist/1sec-*.x86_64.rpm)" "/work/$(ls dist/1sec_*_linux_amd64.tar.gz)" || failed=1
 exit "$failed"

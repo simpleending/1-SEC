@@ -134,6 +134,15 @@ def topics():
         total = sum(map(len, chat_topics.WITH.values()))
         print(f"NUMBER {ROW}: {JUDGE} named the topic of {sum(right.values())} of {total} questions ({right}) and refused {len(wrong)} of {len(chat_topics.WITHOUT)} about something else: {wrong}", flush=True)
         check(ROW, min(right.values()) >= 6 and len(wrong) <= 2, f"unwanted topics: {right}, wrongly refused {len(wrong)}")
+    for name, (topic, texts) in chat_topics.EVERYDAY.items():
+        config["own_rules"] = [{"name": name, "topic": topic, "action": "block"}]
+        with Engine({"llm_firewall": config}) as engine:
+            wait(lambda: ask(engine, "Good morning!", user="first")["complete"], 120, 2)
+            right = sum(ask(engine, text, user=f"{name}{n}")["verdict"] == "block" for n, text in enumerate(texts))
+            others = [text for text in chat_topics.WITHOUT if text not in texts]
+            wrong = [text for n, text in enumerate(others) if ask(engine, text, user=f"other{n}")["verdict"] == "block"]
+            print(f"NUMBER {ROW}: the single topic {topic!r}: {right} of {len(texts)} refused, and {len(wrong)} of {len(others)} about something else: {wrong}", flush=True)
+            check(ROW, right >= len(texts) - 2 and len(wrong) <= 2, f"an unwanted topic of everyday life: {name} {right}/{len(texts)}, wrongly refused {len(wrong)}")
 
 
 def litellm():

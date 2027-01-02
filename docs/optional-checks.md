@@ -899,9 +899,11 @@ A model file can hold a program that runs when you open it. Read the file first.
 | safetensors, GGUF | The header, the size, the notes and the chat template |
 | Keras `.keras` and HDF5 | The description of the layers, such as Lambda layers with code. Other HDF5 contents are reported as not read |
 | ONNX | Weights outside its folder, and operations that need another library |
-| TensorFlow | Only a search for operations that run Python or use files |
+| TensorFlow (`saved_model.pb`, frozen graphs, `keras_metadata.pb`) | Every step of the graphs and of their own functions. The report names steps that run Python, read or write files, or talk to another computer, steps that need another library, files outside the folder of the model, and Lambda layers of Keras |
 | TorchScript | The pickles inside. Its own program is reported as not read |
 | `config.json`, `tokenizer_config.json`, `.jinja` | Own Python code that the model asks for, and chat templates |
+
+In a TensorFlow model, a step that reads a file is reported also when the model reads a file of its own this way. Word lists that are loaded as a table are not. The steps that save and restore weights are in every model and are not reported, so a file name that somebody put into them is not seen. The text form (`.pbtxt`) and models in pieces (`.cpb`) are reported as not read.
 
 Files packed with lz4 or zstandard are reported as not read. So is a part that could not be followed to its end, such as a damaged pickle inside an archive. Python files in the folder are counted, not judged. A class that is not known here gives "review", because nobody can tell from the file what your own class does. Clean means that no code was found. It does not mean that the model gives good or honest answers: a backdoor in the numbers cannot be seen this way.
 
@@ -1284,7 +1286,7 @@ collectors:
 
 List every region that you use, and best also the ones that you do not: a forgotten machine is often in the region that nobody looks at. At most 32 regions. China, GovCloud and the isolated partitions are not supported.
 
-Supply `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in the environment, plus `AWS_SESSION_TOKEN` for temporary credentials. Make an own user or role for this and give it only this policy. It lists exactly the calls that 1-SEC makes, and none of them changes a setting. `GenerateCredentialReport` only makes AWS refresh a report. The check `unused_rights` needs two more, see below.
+1-SEC needs a way to [sign in to AWS](connect-your-systems.md#sign-in-to-aws). Make an own user or role for this and give it only this policy. It lists exactly the calls that 1-SEC makes, and none of them changes a setting. `GenerateCredentialReport` only makes AWS refresh a report. The check `unused_rights` needs two more, see below.
 
 ```json
 {

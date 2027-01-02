@@ -27,6 +27,9 @@ STARTS_PROGRAMS = {
     # only when a person asks for it.
     "internal/restore/folders.go", "internal/restore/programs.go",
     "internal/restore/shadow_windows.go",
+    # 1sec scan install starts npm or pip, and only when a person asks for an
+    # install through it. No other check needs them.
+    "cmd/1sec/cmd_scan_install.go",
     # 1sec service calls systemctl, launchctl or sc when an administrator asks.
     "cmd/1sec/service_tool.go",
     # An approved maintenance transaction may verify a manifest with Cosign

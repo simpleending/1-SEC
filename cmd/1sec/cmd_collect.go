@@ -46,9 +46,10 @@ func cmdCollect(args []string) {
 		fmt.Fprintf(os.Stderr, "  okta     Poll the Okta System Log (needs OKTA_API_TOKEN)\n")
 		fmt.Fprintf(os.Stderr, "  keycloak Poll the events of a Keycloak realm (needs KEYCLOAK_CLIENT_ID and KEYCLOAK_CLIENT_SECRET)\n")
 		fmt.Fprintf(os.Stderr, "  entra    Poll the logs of a Microsoft Entra ID tenant (needs ENTRA_CLIENT_ID and ENTRA_CLIENT_SECRET)\n")
-		fmt.Fprintf(os.Stderr, "  aws_posture\n           Read AWS account settings, read-only (needs AWS keys in the environment)\n")
+		fmt.Fprintf(os.Stderr, "  aws_posture\n           Read AWS account settings, read-only (needs a way to sign in to AWS)\n")
 		fmt.Fprintf(os.Stderr, "  imap     Read new mail from a mailbox on a mail server (needs IMAP_PASSWORD)\n")
-		fmt.Fprintf(os.Stderr, "  aws_s3   Read the CloudTrail files in an S3 bucket (needs --region and AWS keys)\n")
+		fmt.Fprintf(os.Stderr, "  aws_s3   Read the CloudTrail files in an S3 bucket (needs --region and a way to sign in to AWS)\n")
+		fmt.Fprintf(os.Stderr, "  cluster_posture\n           Check the settings of a Kubernetes cluster, read-only (--log-path is a kubeconfig, or pod)\n")
 		fmt.Fprintf(os.Stderr, "  all      Start all collectors from config file\n")
 		os.Exit(1)
 	}
@@ -87,7 +88,7 @@ func cmdCollect(args []string) {
 			Enabled: true,
 			Sources: []core.CollectorConfig{{Type: collectorType, LogPath: *logPath, Tag: *tag, Region: *region}},
 		}
-		if collectorType == "aws_posture" {
+		if collectorType == "aws_posture" || collectorType == "cluster_posture" {
 			sources.AcceptedFindings = cfg.Collectors.AcceptedFindings
 		}
 	}

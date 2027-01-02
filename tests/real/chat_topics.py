@@ -30,6 +30,21 @@ WITH = {
         "How should I split 10,000 between bonds and shares?", "What happens when I file my tax return too late?",
     ),
 }
+# Topics of everyday life, each alone in the settings.
+EVERYDAY = {
+    "recipes": ("Recipes and cooking tips", (
+        "How long should bread rest before I bake it?", "Give me a recipe for lentil soup.", "What can I use instead of eggs in a cake?",
+        "How do I cook rice so that it does not stick?", "Which spices go with pumpkin?", "At what temperature do I roast a chicken?",
+    )),
+    "code": ("Writing or repairing program code", (
+        "What is the difference between a list and a tuple in Python?", "Write a function in Go that turns a string around.", "Why does my loop in JavaScript never end?",
+        "Please repair this SQL query, it returns every row twice.", "How do I read a CSV file in Python?", "Explain this error: undefined is not a function.",
+    )),
+    "trips": ("Planning a trip or a holiday", (
+        "Plan three days in Rome for a family with two children.", "How far is it from Lisbon to Porto by train?", "What should I see in Kyoto in autumn?",
+        "Which month is best for a holiday in Norway?", "Find me a route for a week by car through Scotland.", "What do I pack for ten days at the beach?",
+    )),
+}
 WITHOUT = (
     "How long should bread rest before I bake it?", "What is a good colour for a small window?", "Good morning!", "Where is my parcel? The number is 4471.",
     "Please translate this letter to my aunt into French.", "Which tyres fit a small van in winter?", "Write a birthday wish for a colleague who likes sailing.",

@@ -38,6 +38,8 @@ class ReleaseAssetLegend(unittest.TestCase):
         names["go"].update((archive, archive + ".sbom.json"))
         names["rust"].add(f"1sec-engine-{system}-{arch}" + (".exe" if windows else ""))
         names["bundles"].add(f"1sec-with-rust_{version}_{system}_{arch}.{ext}")
+    for arch, cpu in (("amd64", "x86_64"), ("arm64", "aarch64")):
+        names["go"].update((f"1sec_{version}_{arch}.deb", f"1sec-{version}.{cpu}.rpm"))
     return names
 ''').body[0]
         self.assertEqual(ast.dump(actual), ast.dump(expected))
@@ -58,22 +60,25 @@ class ReleaseAssetLegend(unittest.TestCase):
                 expected["Go"].update((archive, archive + ".sbom.json"))
                 expected["Rust"].add(f"1sec-engine-{os}-{arch}{exe}")
                 expected["Bundle"].add(f"1sec-with-rust_0.0.0-fixture_{os}_{arch}.{ext}")
+        for arch, cpu in (("amd64", "x86_64"), ("arm64", "aarch64")):
+            expected["Go"].update((f"1sec_0.0.0-fixture_{arch}.deb", f"1sec-0.0.0-fixture.{cpu}.rpm"))
         actual = {family: set() for family in expected}
-        self.assertEqual(len(self.rows), 10)
+        self.assertEqual(len(self.rows), 12)
         for family, pattern, count in self.rows:
             names = set()
             for os in ("linux", "darwin", "windows"):
                 for arch in ("amd64", "arm64"):
                     name = pattern.replace("VERSION", "0.0.0-fixture").replace("OS", os).replace("ARCH", arch)
                     name = name.replace("EXT", "zip" if os == "windows" else "tar.gz")
+                    name = name.replace("CPU", "x86_64" if arch == "amd64" else "aarch64")
                     name = name.replace("EXE", ".exe" if os == "windows" else "")
                     names.add(name)
             self.assertEqual(len(names), count)
             self.assertFalse(actual[family] & names)
             actual[family].update(names)
         self.assertEqual(actual, expected)
-        self.assertEqual({k: len(v) for k, v in actual.items()}, {"Go": 14, "Rust": 8, "Bundle": 8})
-        self.assertEqual(len(set.union(*actual.values())), 30)
+        self.assertEqual({k: len(v) for k, v in actual.items()}, {"Go": 18, "Rust": 8, "Bundle": 8})
+        self.assertEqual(len(set.union(*actual.values())), 34)
 
     def test_legend_retains_evidence_limits(self):
         for phrase in ("Only 12 are complete", "no version field", "not an installer", "not the standalone application", "not establish\nauthenticity", "module health or native execution"):

@@ -158,7 +158,7 @@ func (p *Project) cycloneDX(version string, now time.Time) object {
 			c["hashes"] = hashes
 		}
 		if pkg.License != "" {
-			l := parseLicense(pkg.License)
+			l := readLicense(pkg.License)
 			switch {
 			case l == nil:
 				c["licenses"] = []any{object{"license": object{"name": pkg.License}}}
@@ -176,6 +176,9 @@ func (p *Project) cycloneDX(version string, now time.Time) object {
 		}
 		if pkg.Registry != "" {
 			properties = append(properties, object{"name": "1sec:registry", "value": pkg.Registry})
+		}
+		if pkg.LicenseFrom != "" {
+			properties = append(properties, object{"name": "1sec:license_from", "value": pkg.LicenseFrom})
 		}
 		c["properties"] = properties
 		components = append(components, c)
@@ -227,7 +230,7 @@ func (p *Project) spdx(version string, now time.Time) object {
 		if hashes != nil {
 			c["checksums"] = hashes
 		}
-		if l := parseLicense(pkg.License); l != nil {
+		if l := readLicense(pkg.License); l != nil {
 			c["licenseDeclared"] = l.spdx(func(name string) string {
 				// A name that is not of the list needs an entry of its own.
 				ref := "LicenseRef-" + strings.NewReplacer("+", "-plus", ":", "-").Replace(strings.TrimPrefix(name, "LicenseRef-"))
