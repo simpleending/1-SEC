@@ -7,13 +7,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
 func TestAPITestCommand(t *testing.T) {
-	asked := 0
+	var asked atomic.Int32 // the command runs in another process
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		asked++
+		asked.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/good" && r.Header.Get("X-Key") != "key-of-ann" {
 			w.WriteHeader(http.StatusUnauthorized)
@@ -34,8 +35,8 @@ func TestAPITestCommand(t *testing.T) {
 	good, bad := write(fmt.Sprintf(route, "/good")), write(fmt.Sprintf(route, "/bad"))
 	env := []string{"ONESEC_API_TEST_TOKEN=key-of-ann"}
 
-	if out, _, code := runCommand(t, env, "api", "test", bad, "--url", server.URL, "--dry-run"); code != 0 || asked != 0 || !strings.Contains(out, "Would be asked") {
-		t.Errorf("dry run: %d, %d requests: %s", code, asked, out)
+	if out, _, code := runCommand(t, env, "api", "test", bad, "--url", server.URL, "--dry-run"); code != 0 || asked.Load() != 0 || !strings.Contains(out, "Would be asked") {
+		t.Errorf("dry run: %d, %d requests: %s", code, asked.Load(), out)
 	}
 	if out, _, code := runCommand(t, env, "api", "test", bad, "--url", server.URL, "--rate", "10"); code != 1 || !strings.Contains(out, "GET /bad") || strings.Contains(out, "key-of-ann") {
 		t.Errorf("fault: %d: %s", code, out)

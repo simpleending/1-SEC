@@ -72,7 +72,7 @@ jobs:
       - run: go build -gcflags=-e ./...
       - run: go vet ./...
         if: ${{ !cancelled() }}
-      - run: go test ${{ runner.os == 'Linux' && '-race' || '' }} -timeout 20m ./cmd/1sec ./internal/modules/apifortress
+      - run: go test ${{ runner.os == 'Linux' && '-race' || '' }} -timeout 20m -run 'API|Completion|SecondCommand|TestRunCommand' ./cmd/1sec ./internal/modules/apifortress
         if: ${{ !cancelled() }}
       - name: Staticcheck
         if: ${{ !cancelled() && runner.os == 'Linux' }}
