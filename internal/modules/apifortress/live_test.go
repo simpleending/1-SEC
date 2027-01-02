@@ -342,3 +342,92 @@ func TestLiveAPIKeepsHost(t *testing.T) {
 		t.Error("records are compared wrongly")
 	}
 }
+
+// Each kind of sign-in goes where the file says, and nowhere into the report.
+func TestLiveAPISignIns(t *testing.T) {
+	spec := `openapi: 3.1.0
+components:
+  securitySchemes:
+    basic: {type: http, scheme: Basic}
+    cookie: {type: apiKey, in: cookie, name: sid}
+    query: {type: apiKey, in: query, name: key}
+paths:
+  /basic: {get: {security: [{basic: []}], responses: {'200': {description: a}}}}
+  /cookie: {get: {security: [{cookie: []}], responses: {'200': {description: a}}}}
+  /query: {get: {security: [{query: []}], responses: {'200': {description: a}}}}
+  /head: {head: {security: [{basic: []}], responses: {'200': {description: a}}}, post: {responses: {'200': {description: a}}}}
+  /plain: {get: {security: [], responses: {'200': {description: a}}}}
+`
+	file := liveFile(t, spec)
+	methods := map[string]bool{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		methods[r.Method+" "+r.URL.Path] = true
+		ok := r.URL.Path == "/plain" || r.URL.Path == "/head"
+		switch r.URL.Path {
+		case "/basic":
+			name, secret, _ := r.BasicAuth()
+			ok = name == "ann" && secret == "pass-of-ann"
+		case "/cookie":
+			sent, err := r.Cookie("sid")
+			ok = err == nil && sent.Value == "ann:pass-of-ann"
+		case "/query":
+			ok = r.URL.Query().Get("key") == "ann:pass-of-ann"
+		}
+		w.Header()["Content-Type"] = nil // Go would guess one
+		if !ok {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		fmt.Fprint(w, `{"a":1}`)
+	}))
+	defer server.Close()
+	o := liveOptions(server.URL)
+	o.Token, o.OtherToken = "ann:pass-of-ann", ""
+	report, err := TestLive(context.Background(), file, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/basic", "/cookie", "/query"} {
+		if none, wrong, own := liveResult(report, path, AskNoSignIn), liveResult(report, path, AskWrongToken), liveResult(report, path, AskAnswer); none.Result != LiveFine || wrong.Result != LiveFine || own.Status != 200 {
+			t.Errorf("%s: %+v %+v %+v", path, none, wrong, own)
+		}
+	}
+	if got := liveResult(report, "/head", AskNoSignIn); got.Result != LiveFault || !methods["HEAD /head"] || methods["GET /head"] || methods["POST /head"] {
+		t.Errorf("%+v %v", got, methods)
+	}
+	data, _ := json.Marshal(report)
+	if strings.Contains(string(data), "pass-of-ann") || !strings.Contains(string(data), "no content type") {
+		t.Error(string(data))
+	}
+
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+	o.Address, o.Skip = closed.URL, []string{"/basic", "/cookie", "/head", "/plain"}
+	if _, err = TestLive(context.Background(), file, o); err == nil || strings.Contains(err.Error(), "pass-of-ann") || strings.Contains(err.Error(), wrongToken) {
+		t.Errorf("the key of the address is shown, or nothing failed: %v", err)
+	}
+}
+
+// A token must not cross the internet in the clear. 192.0.2.1 is an address of
+// examples that belongs to nobody, and no request is made.
+func TestLiveAPIKeepsTokensOffTheInternet(t *testing.T) {
+	for _, c := range []struct {
+		base, token string
+		refused     bool
+	}{{"http://a", "x", true}, {"http://a", "", false}, {"https://a", "x", false}} {
+		base, err := liveBase(c.base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run := newLiveRun(LiveOptions{Token: c.token}, base)
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		conn, err := run.client.Transport.(*http.Transport).DialContext(ctx, "tcp", "192.0.2.1:80")
+		cancel()
+		if conn != nil {
+			conn.Close()
+		}
+		if got := err != nil && strings.Contains(err.Error(), "without encryption"); got != c.refused {
+			t.Errorf("%+v: %v", c, err)
+		}
+	}
+}

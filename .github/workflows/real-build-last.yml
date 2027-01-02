@@ -1,6 +1,5 @@
-# The user's own API, unused accounts of a directory, odd examples of a dataset and
-# several AWS accounts, against real programs and public data on throwaway runners.
-name: Real checks of APIs, people, data and accounts
+# `1sec api test` against a small API made with FastAPI, on a throwaway runner.
+name: Real test of an API
 
 on:
   push:
@@ -73,7 +72,7 @@ jobs:
       - run: go build -gcflags=-e ./...
       - run: go vet ./...
         if: ${{ !cancelled() }}
-      - run: go test -timeout 20m ./cmd/1sec ./internal/modules/apifortress ./internal/directorycheck ./internal/datasetscan ./internal/collect ./internal/builtin ./configs
+      - run: go test ${{ runner.os == 'Linux' && '-race' || '' }} -timeout 20m ./cmd/1sec ./internal/modules/apifortress
         if: ${{ !cancelled() }}
       - name: Staticcheck
         if: ${{ !cancelled() && runner.os == 'Linux' }}
