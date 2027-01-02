@@ -52,58 +52,34 @@ jobs:
       - name: Sign-ins of real servers from the journal of ${{ matrix.system }}
         run: bash tests/real/out_journal_container.sh ${{ matrix.system }} servers
 
-  look-mac:
+  mac:
     strategy:
       fail-fast: false
       matrix:
         runner: [macos-15, macos-26]
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go build -o 1sec ./cmd/1sec
+      - name: SSH sign-ins from the log of macOS
+        run: sudo env ONESEC_BIN="$PWD/1sec" python3 tests/real/mac_signins.py
+
+  office:
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - name: Look
-        run: |
-          set +e
-          sw_vers
-          pw="Pw1-$(openssl rand -hex 8)"; echo "::add-mask::$pw"
-          sudo sysadminctl -addUser jtest -fullName "J Test" -password "$pw" 2>/dev/null
-          sudo dseditgroup -o edit -a jtest -t user com.apple.access_ssh
-          cat > /tmp/ask.sh <<'X'
-          #!/bin/sh
-          echo "$GUESS"
-          X
-          chmod 700 /tmp/ask.sh
-          filter='(processImagePath == "/usr/libexec/sshd-session" OR processImagePath == "/usr/sbin/sshd" OR processImagePath == "/usr/libexec/sshd-auth" OR processImagePath == "/usr/bin/sudo" OR processImagePath == "/usr/bin/su" OR processImagePath == "/usr/bin/login") AND eventType == logEvent'
-          sudo log stream --level info --style ndjson --predicate "$filter" > /tmp/stream.txt 2>/tmp/stream.err &
-          sleep 3
-          try() { echo "=== $1 $3"; GUESS="$2" SSH_ASKPASS=/tmp/ask.sh SSH_ASKPASS_REQUIRE=force ssh $3 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o NumberOfPasswordPrompts=1 "$1@127.0.0.1" true 2>/dev/null; echo "exit $?"; }
-          try jtest wrong1 "-o PreferredAuthentications=password"; try jtest wrong2 "-o PreferredAuthentications=keyboard-interactive"
-          try nobodyhere wrong3 "-o PreferredAuthentications=password"; try nobodyhere wrong4 "-o PreferredAuthentications=keyboard-interactive"
-          try jtest "$pw" "-o PreferredAuthentications=password"; try jtest "$pw" "-o PreferredAuthentications=keyboard-interactive"
-          ssh-keygen -q -t ed25519 -N '' -f /tmp/key; sudo mkdir -p /Users/jtest/.ssh; sudo cp /tmp/key.pub /Users/jtest/.ssh/authorized_keys; sudo chown -R jtest /Users/jtest/.ssh; sudo chmod 700 /Users/jtest/.ssh
-          try jtest x "-i /tmp/key -o PreferredAuthentications=publickey"
-          sudo dseditgroup -o edit -a jtest -t user admin
-          sudo -u jtest sh -c 'echo wrongpw | sudo -S -k id'
-          sudo ls /var/root >/dev/null
-          echo wrongpw | su jtest -c id
-          sleep 5
-          sudo pkill -x log; cat /tmp/stream.err | head
-          cat > /tmp/show.py <<'X'
-          import json, sys
-          for line in open(sys.argv[1]):
-              try: e = json.loads(line)
-              except ValueError: print("?", line[:100]); continue
-              if e.get("senderImagePath") != e.get("processImagePath"): continue
-              print(e["timestamp"], e["processImagePath"], e["processID"], e["userID"], e["messageType"], repr(e["eventMessage"][:200]))
-          X
-          echo "==== stream"; python3 /tmp/show.py /tmp/stream.txt
-          sudo log show --last 3m --info --style ndjson --predicate "$filter" > /tmp/shown.txt
-          echo "==== show --info"; python3 /tmp/show.py /tmp/shown.txt
-          sudo log show --last 3m --style ndjson --predicate "$filter" > /tmp/shown2.txt
-          echo "==== show without info"; python3 /tmp/show.py /tmp/shown2.txt | wc -l
-          echo "==== one record"; grep -m1 "Accepted" /tmp/stream.txt; tail -1 /tmp/shown.txt | cut -c1-200
-          echo "==== as a user"; sudo -u nobody log stream --level info --style ndjson --timeout 3s --predicate "$filter" 2>&1 | head -3
-          echo "==== tcc"; sudo log show --last 3m --info --style ndjson --predicate 'process == "sshd-session" OR process == "sshd-auth"' | grep -v '"eventType":"activity' | python3 -c 'import sys,json
-          for l in sys.stdin:
-              try: e=json.loads(l)
-              except ValueError: continue
-              print(e.get("userID"), e.get("senderImagePath","")[-30:], repr(str(e.get("eventMessage"))[:140]))' | grep -iv "xpc\|plugin" | head -40
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go build -o 1sec ./cmd/1sec
+      - name: Exported records of Microsoft 365 in the documented form
+        run: env ONESEC_BIN="$PWD/1sec" python3 tests/real/office_log.py

@@ -43,6 +43,7 @@ type EntraCollector struct {
 	login, graph string // tests only point these elsewhere
 	http         *http.Client
 	token        string
+	answered     http.Header // of the last answer
 	until        time.Time
 	notBefore    time.Time // Graph asked to wait
 	mapper       entraMapper
@@ -68,6 +69,8 @@ type entraState struct {
 	Cursor  time.Time `json:"cursor"`
 	Seen    []string  `json:"seen"`
 }
+
+var entraReasonRX = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
 
 var entraTenantRX = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{1,126}[a-z0-9])$`)
 
@@ -227,7 +230,7 @@ func (c *EntraCollector) read(ctx context.Context, log, field string, from, to t
 			Value []json.RawMessage `json:"value"`
 			Next  string            `json:"@odata.nextLink"`
 		}
-		if err := c.get(ctx, next, &answer); err != nil {
+		if err := c.get(ctx, http.MethodGet, next, &answer); err != nil {
 			return nil, false, err
 		}
 		for _, data := range answer.Value {
@@ -253,17 +256,21 @@ func sameGraphLog(link, base string) bool {
 }
 
 type entraStatus struct {
-	code int
-	wait time.Duration
+	code   int
+	reason string // Microsoft's own code for it
+	wait   time.Duration
 }
 
-func (s entraStatus) Error() string { return fmt.Sprintf("Microsoft answered %d", s.code) }
+func (s entraStatus) Error() string {
+	return strings.TrimSpace(fmt.Sprintf("Microsoft answered %d %s", s.code, s.reason))
+}
 
-func (c *EntraCollector) get(ctx context.Context, address string, into any) error {
+// get sends one call with the token, and reads the answer unless into is nil.
+func (c *EntraCollector) get(ctx context.Context, method, address string, into any) error {
 	if _, err := c.currentToken(ctx); err != nil {
 		return err
 	}
-	err := c.call(ctx, http.MethodGet, address, nil, into)
+	err := c.call(ctx, method, address, nil, into)
 	var refused entraStatus
 	if errors.As(err, &refused) && refused.code == http.StatusUnauthorized {
 		c.until = time.Time{}
@@ -296,10 +303,13 @@ func (c *EntraCollector) call(ctx context.Context, method, address string, body 
 	if err != nil {
 		return errors.New("invalid Microsoft Graph address")
 	}
-	if method == http.MethodPost {
+	if strings.HasSuffix(address, "/oauth2/v2.0/token") {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	} else {
 		req.Header.Set("Authorization", "Bearer "+c.token)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
 	}
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.http.Do(req)
@@ -311,8 +321,17 @@ func (c *EntraCollector) call(ctx context.Context, method, address string, body 
 		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	c.answered = resp.Header
+	if resp.StatusCode/100 != 2 {
 		refused := entraStatus{code: resp.StatusCode}
+		var said struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if data, err := core.ReadBoundedResponse(resp.Body, 64<<10); err == nil && json.Unmarshal(data, &said) == nil && entraReasonRX.MatchString(said.Error.Code) {
+			refused.reason = said.Error.Code
+		}
 		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
 			refused.wait = time.Minute
 			if wait, err := time.ParseDuration(resp.Header.Get("Retry-After") + "s"); err == nil && wait > 0 {
@@ -320,6 +339,9 @@ func (c *EntraCollector) call(ctx context.Context, method, address string, body 
 			}
 		}
 		return refused
+	}
+	if into == nil {
+		return nil
 	}
 	data, err := core.ReadBoundedResponse(resp.Body, entraMaxBytes)
 	if err != nil {

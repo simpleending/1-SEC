@@ -84,13 +84,16 @@ type JournalCollector struct {
 	parser         *AuthLogCollector
 	skipOthers     bool     // entries without an event are expected, not unread
 	nothing        bool     // the last entry was read, and it holds no sign-in
+	name           string   // of the source
 	state          string   // first part of the name of stateFile
 	matches        []string // which entries journalctl gives
 	// read turns an entry into an event, or names a program that the entry only
 	// claims to come from.
 	read    func(fields map[string]json.RawMessage) (event *core.SecurityEvent, at time.Time, claimed string)
-	command func(ctx context.Context, args []string) *exec.Cmd // tests replace it
-	publish func(*core.SecurityEvent) bool                     // tests replace it
+	find    func() (program string, err error)
+	run     func(context.Context, *fileReader, zerolog.Logger) (int, error) // reads until its program ends
+	command func(ctx context.Context, args []string) *exec.Cmd              // tests replace it
+	publish func(*core.SecurityEvent) bool                                  // tests replace it
 
 	position, saved string // a cursor, or "@seconds" before the first entry
 	rejected        uint64
@@ -102,7 +105,7 @@ func NewJournalCollector(tag string) *JournalCollector {
 		tag = "authlog"
 	}
 	parser := NewAuthLogCollector("journal", tag)
-	return &JournalCollector{tag: tag, parser: parser, state: "journald",
+	c := &JournalCollector{tag: tag, parser: parser, name: "journald:system", state: "journald", find: journalctl,
 		matches: []string{"SYSLOG_FACILITY=4", "SYSLOG_FACILITY=10"}, // what auth.log receives
 		read: func(fields map[string]json.RawMessage) (*core.SecurityEvent, time.Time, string) {
 			line, at, claimed := journalAuthLine(fields)
@@ -111,9 +114,11 @@ func NewJournalCollector(tag string) *JournalCollector {
 			}
 			return parser.parseLine(line), at, ""
 		}}
+	c.run = c.follow
+	return c
 }
 
-func (c *JournalCollector) Name() string { return "journald:system" }
+func (c *JournalCollector) Name() string { return c.name }
 
 func (c *JournalCollector) useCheckpointDir(dir string) {
 	if dir != "" {
@@ -161,7 +166,7 @@ func JournalProblem() error {
 
 func (c *JournalCollector) Start(ctx context.Context, bus *core.EventBus, logger zerolog.Logger) error {
 	if c.command == nil {
-		program, err := journalctl()
+		program, err := c.find()
 		if err != nil {
 			return err
 		}
@@ -190,7 +195,7 @@ func (c *JournalCollector) Start(ctx context.Context, bus *core.EventBus, logger
 		delay := journalRestart
 		for {
 			started := time.Now()
-			read, err := c.follow(ctx, evidence, logger)
+			read, err := c.run(ctx, evidence, logger)
 			c.savePosition(logger)
 			if ctx.Err() != nil {
 				return

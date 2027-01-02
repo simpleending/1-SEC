@@ -298,9 +298,11 @@ account_weakened: T1098, T1078.003
 bulk_identity_creation: T1136
 dormant_account_active: T1078
 host_account_created: T1136.001
+mailbox_right: T1098.002
 mailbox_rule: T1564.008; T1114.003
 offboarded_account_active: T1078
 offboarded_name_active: T1078
+open_link: -
 privilege_escalation: T1098.007
 second_root_account: T1136.001, T1098
 self_privilege_grant: T1098

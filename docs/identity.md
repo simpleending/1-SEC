@@ -262,6 +262,52 @@ A change of these settings needs a restart. The engine asks once a minute. It re
 - Only the worldwide Microsoft cloud is supported, not the ones for China or the US government.
 - This was tested with the records in Microsoft's documentation, not with a live tenant.
 
+## Microsoft 365
+
+A thief who has a mailbox often sets a rule that hides the answers of other people, or sends a copy of every mail away. This source reads such changes in Exchange, OneDrive and SharePoint.
+
+| What happened | Alert |
+|---|---|
+| A new rule deletes all mail, or moves mail about invoices or security out of sight | `mailbox_rule`, High |
+| A rule or a setting of the mailbox sends mail to another organisation | `mailbox_rule`, Medium |
+| Somebody gives a right to a mailbox to themselves, or opens a folder to everybody | `mailbox_right`, Medium |
+| A person gets a right to the mailbox of another person | `mailbox_right`, Low |
+| A link opens a file to everybody, without signing in | `open_link`, Low, once a day for each person |
+
+Rules that only sort mail, forwarding inside your own organisation, shared calendars and links for your own company give no alert.
+
+**Ask Microsoft directly.**
+
+1. Turn auditing on for your organisation, if it is off: `Get-AdminAuditLogConfig` shows `UnifiedAuditLogIngestionEnabled`.
+2. Use the app of [Microsoft Entra ID](#microsoft-entra-id), or register one. Give it the **application** permission `ActivityFeed.Read` of the **Office 365 Management APIs**, and grant admin consent. It can only read.
+3. Set `ENTRA_CLIENT_ID` and `ENTRA_CLIENT_SECRET` in the environment of the engine.
+
+```yaml
+collectors:
+  enabled: true
+  state_dir: ./data/collectors
+  sources:
+    - {type: office365, log_path: 00000000-0000-0000-0000-000000000000}   # the tenant ID
+```
+
+At the first start, 1-SEC asks Microsoft to hand out the logs `Audit.Exchange` and `Audit.SharePoint` to your app. This is the only thing it changes. The first records can take up to 12 hours, and later ones often come an hour or more after the event. If the engine was away, it reads on, at most 7 days back.
+
+**Exported files.** The `json` collector reads the same records from a file. In PowerShell for Exchange Online:
+
+```powershell
+Search-UnifiedAuditLog -StartDate (Get-Date).AddDays(-1) -EndDate (Get-Date) -ResultSize 5000 `
+  -Operations New-InboxRule,Set-InboxRule,UpdateInboxRules,Set-Mailbox,New-TransportRule,Add-MailboxPermission,AnonymousLinkCreated |
+  ConvertTo-Json -Depth 5 | Out-File -Encoding utf8 audit.json
+```
+
+Put finished files into a folder and name it with `whole_files: true`, see [Cloud and Kubernetes audit logs](connect-your-systems.md#cloud-and-kubernetes-audit-logs).
+
+- The alerts only tell. They never block an address or stop an account.
+- Microsoft does not describe what its record of a rule made in Outlook (`UpdateInboxRules`) holds. 1-SEC reads the parts that are known.
+- Sign-ins come from the source `entra`, not from here.
+- Only the worldwide Microsoft cloud is supported.
+- **Not tried with a real account.** Tested with records in the form that Microsoft documents (`tests/real/office_log.py`) and with a stand-in for its server.
+
 ## Old ways of signing in
 
 - `legacy_sign_in` (Medium): an account signed in at Entra ID with an old protocol such as IMAP or SMTP, which cannot ask for a second factor. Each account and protocol is told once in 30 days, or again after a restart.

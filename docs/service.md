@@ -48,7 +48,7 @@ The log file keeps at most 10 MB and one older file of the same size (`1sec up -
 ## What the service cannot see or do
 
 - **Linux:** it has no root rights, so it cannot block, cannot see the program path of other users' processes and cannot look into their home folders. It reads sign-ins from the systemd journal.
-- **macOS:** sign-ins cannot be read yet. Folders such as Desktop and Documents stay closed unless you give the program Full Disk Access.
+- **macOS:** it reads SSH sign-ins only after you add the source [`macos_signins`](connect-your-systems.md#ssh-sign-ins-on-a-mac). Folders such as Desktop and Documents stay closed unless you give the program Full Disk Access.
 - **Windows:** the system account also reads the Security log.
 - A stopped service protects nothing and sends no message. An administrator can always stop it.
 

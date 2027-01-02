@@ -135,6 +135,8 @@ func (c *JSONLogCollector) classifyAndBuild(raw map[string]interface{}) *core.Se
 		return c.buildSecurityHubEvent(raw)
 	case isAzure(raw):
 		return c.buildAzureEvent(raw)
+	case isOffice(raw):
+		return c.buildOfficeEvent(raw)
 	case isEntra(raw):
 		return c.buildEntraEvent(raw)
 	}

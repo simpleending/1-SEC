@@ -354,7 +354,7 @@ func (c CollectorsConfig) Validate() error {
 		if err := CheckExpectEvery(setting, source.ExpectEvery); err != nil {
 			return err
 		}
-		if source.ExpectEvery != "" && slices.Contains([]string{"github", "okta", "aws_posture", "aws_s3", "imap"}, source.Type) {
+		if source.ExpectEvery != "" && slices.Contains([]string{"github", "okta", "office365", "aws_posture", "aws_s3", "imap"}, source.Type) {
 			return fmt.Errorf("%s does not work for %s; the engine already reports when its calls fail", setting, source.Type)
 		}
 		if source.CheckpointDir != "" && (source.Type != "nginx" && source.Type != "journald" && !source.firewallJournal() || runtime.GOOS != "linux") && source.Type != "windows_events" {
@@ -374,7 +374,7 @@ func (c CollectorsConfig) Validate() error {
 		}
 		switch source.Type {
 		case "nginx", "iis", "haproxy", "auth", "authlog", "pfsense", "json", "jsonlog", "github",
-			"falco", "tetragon", "sysmon", "wazuh", "osquery", "okta", "keycloak", "entra", "aws_posture", "aws_s3", "windows_signins", "windows_events", "journald", "mail", "imap",
+			"falco", "tetragon", "sysmon", "wazuh", "osquery", "okta", "keycloak", "entra", "office365", "aws_posture", "aws_s3", "windows_signins", "macos_signins", "windows_events", "journald", "mail", "imap",
 			"firewall", "suricata", "zeek", "netflow", "vpc_flow":
 		default:
 			return fmt.Errorf("collectors.sources[%d].type %q is unknown", i, source.Type)
@@ -416,6 +416,15 @@ func (c CollectorsConfig) Validate() error {
 				return fmt.Errorf("collectors.sources[%d].type windows_signins works only on Windows", i)
 			}
 			continue // the Security log unless log_path names another one
+		}
+		if source.Type == "macos_signins" {
+			if runtime.GOOS != "darwin" {
+				return fmt.Errorf("collectors.sources[%d].type macos_signins works only on macOS", i)
+			}
+			if source.LogPath != "" {
+				return fmt.Errorf("collectors.sources[%d].log_path is not used by macos_signins; remove it", i)
+			}
+			continue
 		}
 		if source.Type == "journald" {
 			if runtime.GOOS != "linux" {
@@ -462,11 +471,11 @@ func (c CollectorConfig) firewallJournal() bool {
 	return c.Type == "firewall" && strings.TrimSpace(c.LogPath) == ""
 }
 
-// DefaultJournalState gives journald, firewall and windows_events a folder for their place
+// DefaultJournalState gives journald, macos_signins, firewall and windows_events a folder for their place
 // in the logs, so that a restart continues where it stopped.
 func (c *Config) DefaultJournalState() {
 	for i, source := range c.Collectors.Sources {
-		if (source.Type == "journald" || source.firewallJournal() || source.Type == "windows_events") && source.CheckpointDir == "" && c.Collectors.StateDir == "" {
+		if (source.Type == "journald" || source.firewallJournal() || source.Type == "macos_signins" || source.Type == "windows_events") && source.CheckpointDir == "" && c.Collectors.StateDir == "" {
 			c.Collectors.Sources[i].CheckpointDir = filepath.Join(c.Bus.DataDir, "collectors")
 		}
 	}

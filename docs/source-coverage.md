@@ -1,8 +1,8 @@
 # What did this engine actually observe?
 
-The existing terminal dashboard’s detailed view lists configured embedded file readers. The same read-only evidence is returned as `file_source_coverage` in `GET /api/v1/status`. A reader can be healthy even if it has not seen a single event. **Neither a quiet input nor a broker acknowledgment proves that a detector processed an event, a receiver got an alert, or a system is safe.**
+The terminal dashboard’s detailed view lists the configured sources. A source that reads on this computer, from a file, the systemd journal or the event log, shows what its reader did. A source that is asked over the network, such as Okta or Entra ID, shows whether its calls work. The same read-only evidence is returned as `file_source_coverage` in `GET /api/v1/status`. A reader can be healthy even if it has not seen a single event. **Neither a quiet input nor a broker acknowledgment proves that a detector processed an event, a receiver got an alert, or a system is safe.**
 
-For nginx, auth/authlog, pfSense and JSON files, match the one-based slot to the corresponding entry in this engine’s configuration. No pathname, tag, logfile contents, or event values are returned by this projection. Disabled configuration and no declared sources are separate. Other collector types are not measured by this file-reader view. The API shows at most 128 configured slots, with the exact omission count. The detailed terminal view shows only the first 12. Older engines have no such field; that is not the same as zero sources.
+Match the one-based slot to the corresponding entry in this engine’s configuration. No pathname, tag, logfile contents, or event values are returned by this projection. Disabled configuration and no declared sources are separate. The sources that are asked over the network have their state in `remote_sources`. The API shows at most 128 configured slots, with the exact omission count. The detailed terminal view shows only the first 12. Older engines have no such field; that is not the same as zero sources.
 
 * **Readable, no lines since startup** means the existing reader checked the configured file but has not consumed a complete line. The reader starts at the end; this says nothing about older content.
 * **No reader evidence yet**, **could not start**, **reader stopped**, and **read failed** mean different things. Check the configured slot, the operating-system file permissions, or the embedded collector’s lifecycle accordingly. Starting one bad source can cause that startup batch to roll back.
@@ -20,7 +20,7 @@ A log that stops coming looks like a quiet night. The engine raises one alert wh
 
 | Alert | When | Severity |
 | --- | --- | --- |
-| Log Source Cannot Be Read | The file is missing, reading it fails or its reader stopped, for 5 minutes (`alerts.silence.unreadable_after`). For GitHub, Okta and AWS: the calls fail for an hour. | MEDIUM |
+| Log Source Cannot Be Read | The file is missing, reading it fails or its reader stopped, for 5 minutes (`alerts.silence.unreadable_after`). For sources that are asked over the network, such as Okta, Microsoft and AWS: the calls fail for an hour. | MEDIUM |
 | Log Source Went Quiet | The source can be read, but it is quiet for longer than you or its own past allow. | MEDIUM |
 | Log Source Is Back | The source delivers again. The first alert is then marked as resolved. | INFO |
 | 1-SEC Did Not Stop Cleanly | The engine starts and the last one never said goodbye. | MEDIUM, or LOW if the computer restarted too, or if that is unknown |

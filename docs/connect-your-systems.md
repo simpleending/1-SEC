@@ -120,7 +120,7 @@ collectors:
       log_path: /var/log/auth.log
 ```
 
-The engine tails new records from the configured files. Supported types are `nginx`, `haproxy`, `iis` (see [Web sites and APIs](web-and-api.md#read-the-logs-of-your-web-server)), `auth` (`authlog`, also for [databases, mail, VPN and FTP](#sign-ins-of-databases-mail-vpn-and-ftp-servers)), [`journald`](#sign-ins-from-the-systemd-journal), `windows_signins` (only the sign-ins in the Windows Security log; needs administrator rights and no `log_path`), [`windows_events`](#the-event-logs-of-windows) (the other Windows logs too), `pfsense`, `json` (`jsonlog`), `falco`, `tetragon`, `sysmon`, `wazuh`, `osquery`, [`okta`](optional-checks.md#follow-okta-sign-ins-and-sessions), [`keycloak`](identity.md#keycloak), [`entra`](identity.md#microsoft-entra-id), [`mail`](#read-mail-from-a-folder), and the optional `github` collector. The GitHub collector requires a repository in `log_path`, an Actions read token in `GITHUB_TOKEN`, and network access. File sources must exist and be readable when the engine starts.
+The engine tails new records from the configured files. Supported types are `nginx`, `haproxy`, `iis` (see [Web sites and APIs](web-and-api.md#read-the-logs-of-your-web-server)), `auth` (`authlog`, also for [databases, mail, VPN and FTP](#sign-ins-of-databases-mail-vpn-and-ftp-servers)), [`journald`](#sign-ins-from-the-systemd-journal), `windows_signins` (only the sign-ins in the Windows Security log; needs administrator rights and no `log_path`), [`windows_events`](#the-event-logs-of-windows) (the other Windows logs too), [`macos_signins`](#ssh-sign-ins-on-a-mac), `pfsense`, `json` (`jsonlog`), `falco`, `tetragon`, `sysmon`, `wazuh`, `osquery`, [`okta`](optional-checks.md#follow-okta-sign-ins-and-sessions), [`keycloak`](identity.md#keycloak), [`entra`](identity.md#microsoft-entra-id), [`office365`](identity.md#microsoft-365), [`mail`](#read-mail-from-a-folder), and the optional `github` collector. The GitHub collector requires a repository in `log_path`, an Actions read token in `GITHUB_TOKEN`, and network access. File sources must exist and be readable when the engine starts.
 
 For AWS console sign-ins, use CloudTrail records (see [Cloud and Kubernetes audit logs](#cloud-and-kubernetes-audit-logs)). For the supported AWS sign-in services, the collector reads the reported `responseElements.ConsoleLogin` result; a missing or contradictory result stays unclassified. Confirmed results carry `auth_scope: aws_console` and, when supplied, the principal ARN as `username`. These are observations of a remote account, not proof of an application login or permission to take local host action. The collector does not verify AWS log integrity or turn on CloudTrail data events; a console sign-in alone does not show whether a workload credential was used.
 
@@ -134,6 +134,7 @@ The `json` collector recognizes each record by its fields. One file may hold dif
 | AWS GuardDuty and Security Hub findings | Exported findings, `GetFindings` answers, EventBridge events | Documented samples |
 | Azure Activity Log | The form for storage accounts and Event Hubs, and the form of the API and `az` | Documented samples |
 | [Microsoft Entra](identity.md#microsoft-entra-id) sign-in and audit logs | Azure diagnostic settings, or records of Microsoft Graph | Documented fields only. Microsoft shows no full example of the stored record |
+| [Microsoft 365](identity.md#microsoft-365) audit log | Records of the Management Activity API, and the answers of `Search-UnifiedAuditLog` | Documented fields and samples only |
 | Google Cloud audit logs, Workspace sign-ins | `LogEntry` with `protoPayload` | Documented samples |
 | Kubernetes audit log | Lines of the log file, and the webhook's `EventList` | Documented samples. `tests/real/k8s_audit.py` checks it on a real cluster |
 | AKS `kube-audit`, GKE `k8s.io` | The same records inside Azure's or Google's record | Partly documented. Check that events arrive |
@@ -240,6 +241,25 @@ They raise the same alerts as from [their log files](#sign-ins-of-databases-mail
 - **Who wrote it:** the program must be in its usual system folder and run as root or as the account of that server, such as `postfix`. What another user writes in its name is not used.
 - **Not read:** servers in containers. Use [their logs](#logs-of-docker-containers).
 - **Tested** on Debian and Fedora with the real servers, MariaDB in place of MySQL (`tests/real/out_journal.py servers`).
+
+### SSH sign-ins on a Mac
+
+macOS keeps the sign-ins of its SSH server (Remote Login) in its own log and in no file. This source follows that log:
+
+```yaml
+collectors:
+  enabled: true
+  sources:
+    - type: macos_signins
+```
+
+It is off until you add it, and the engine needs root: start it with `sudo`, or as a [service](service.md). It raises the same alerts as the SSH sign-ins of Linux.
+
+- **Read:** wrong and accepted passwords, codes and keys over SSH, with name and address.
+- **Not read:** `sudo`, because macOS does not write down a wrong password there, sign-ins at the screen, and Screen Sharing.
+- **Who wrote it:** every program can write into this log. 1-SEC uses only records of Apple's SSH server that runs as root, as macOS itself notes it.
+- **Restarts:** the engine saves its place as for the journal and then reads what was written meanwhile, at most one day. macOS removes these records by itself, sometimes sooner.
+- **Tested** with real SSH sign-ins on macOS 15 and macOS 26 (`tests/real/mac_signins.py`).
 
 ### Logs of Docker containers
 

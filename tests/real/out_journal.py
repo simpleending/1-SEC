@@ -390,7 +390,7 @@ def sign_in(server, source, password):
     sh("ip", "-n", "far", "route", "replace", SERVER + "/32", "dev", "veth1", "src", source)
     far = ("ip", "netns", "exec", "far")
     if server == "postgresql":
-        done = sh(*far, "env", "PGPASSWORD=" + password, "psql", "-h", SERVER, "-U", USER, "-d", "postgres", "-c", "select 1", check_exit=False, timeout=40)
+        done = sh(*far, "env", "PGSSLMODE=disable", "PGPASSWORD=" + password, "psql", "-h", SERVER, "-U", USER, "-d", "postgres", "-c", "select 1", check_exit=False, timeout=40)
         refused = "authentication failed" in done.stderr
     elif server == "mysql":
         done = sh(*far, "mariadb", "--skip-ssl", "-h", SERVER, "-u", USER, "-p" + password, "-e", "select 1", check_exit=False, timeout=40)
@@ -410,7 +410,7 @@ def sign_in(server, source, password):
         refused = "refused: " in done.stderr
     if done.returncode and not refused:
         raise RuntimeError(f"{server} gave no clear answer: {done.returncode} {done.stdout[-400:]} {done.stderr[-400:]}")
-    return done.returncode == 0
+    return not refused  # openvpn ends with 0 after a refusal too
 
 
 def of_server(engine, server, address, kind="auth_failure"):

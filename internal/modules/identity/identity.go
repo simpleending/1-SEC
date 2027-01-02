@@ -34,6 +34,7 @@ type Monitor struct {
 	mutations    *mutationHistory
 	failedChecks *failedChecks
 	keyboards    *lru.Cache[string, time.Time] // service accounts that a person used
+	shared       *lru.Cache[string, time.Time] // alerts about shared mailboxes and files
 	hosts        *hostAccounts
 	lifecycle    *accountLifecycle // nil unless account_lifecycle is enabled
 }
@@ -72,6 +73,7 @@ func (m *Monitor) Start(ctx context.Context, bus *core.EventBus, pipeline *core.
 	m.failedChecks = newFailedChecks()
 	m.hosts = newHostAccounts()
 	m.keyboards, _ = lru.New[string, time.Time](4096)
+	m.shared, _ = lru.New[string, time.Time](4096)
 	var err error
 	if m.lifecycle, err = newAccountLifecycle(cfg.GetModuleSettings(ModuleName)); err != nil {
 		m.cancel()
@@ -135,6 +137,9 @@ func (m *Monitor) HandleEvent(event *core.SecurityEvent) error {
 		m.checkMailboxRule(event)
 		m.handleAccountMutation(event)
 	case "privilege_change", "role_change", "permission_grant":
+		if event.Type == "permission_grant" && m.checkSharing(event) {
+			break
+		}
 		m.handlePrivilegeChange(event)
 	case "service_account_activity", "api_key_usage":
 		m.checkInteractive(event)
