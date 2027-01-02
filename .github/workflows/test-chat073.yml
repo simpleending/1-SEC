@@ -1,0 +1,27 @@
+# Go tests of the chat check while it is worked on.
+name: Chat check tests
+
+on:
+  push:
+    branches: ["test/chat073"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-chat073-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  units:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go vet ./internal/chatreader/... ./internal/modules/llmfirewall ./internal/modules/aiengine ./cmd/1sec
+      - run: go test ./internal/chatreader/... ./internal/modules/llmfirewall ./internal/modules/aiengine ./cmd/1sec
