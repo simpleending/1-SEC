@@ -37,6 +37,7 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 - New: `1sec scan project --govulncheck FILE` reads what govulncheck found, and says which weak Go functions your code reaches.
 - New: `1sec scan project` names packages of npm and PyPI whose name is close to a well-known one.
 - New: `1sec scan image` reads layers that are packed with zstd.
+- New: The AWS check and the reader for CloudTrail files can [sign in with a role](docs/connect-your-systems.md#sign-in-to-aws): the role of an EC2 machine, of a container or of a Kubernetes service account. Fixed keys in the environment are no longer needed, and a profile in `~/.aws/credentials` works too.
 - Changed: 40 packages that are used a lot, such as `watchdog` and `css-loader`, are no longer reported as look-alikes of others.
 - New: [`1sec scan project --min-age-days 7`](docs/project-scan.md#very-new-releases) lists npm, PyPI and RubyGems releases that are only a few days old. Off by default, because it asks the registries.
 - New: `1sec scan image` and the local inventory read the package lists of Red Hat, Rocky Linux, AlmaLinux, SUSE and openSUSE without `rpm`.

@@ -1244,7 +1244,7 @@ collectors:
 
 List every region that you use, and best also the ones that you do not: a forgotten machine is often in the region that nobody looks at. At most 32 regions. China, GovCloud and the isolated partitions are not supported.
 
-Supply `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in the environment, plus `AWS_SESSION_TOKEN` for temporary credentials. Make an own user or role for this and give it only this policy. It lists exactly the calls that 1-SEC makes, and none of them changes a setting. `GenerateCredentialReport` only makes AWS refresh a report. The check `unused_rights` needs two more, see below.
+1-SEC needs a way to [sign in to AWS](connect-your-systems.md#sign-in-to-aws). Make an own user or role for this and give it only this policy. It lists exactly the calls that 1-SEC makes, and none of them changes a setting. `GenerateCredentialReport` only makes AWS refresh a report. The check `unused_rights` needs two more, see below.
 
 ```json
 {

@@ -80,11 +80,11 @@ func scanInstall(args []string, out, notes io.Writer) (int, error) {
 	fmt.Fprintf(notes, "asking %s what it would install; nothing is installed yet\n", plan.name)
 	project, err := plan.preview(ctx, dir)
 	if err != nil {
-		return 1, fmt.Errorf("%w. Nothing was installed", err)
+		return 1, fmt.Errorf("nothing was installed: %w", err)
 	}
 	code, err := finishScan(project, []buildIssue{}, o, notes, notes)
 	if err != nil {
-		return 1, fmt.Errorf("%w. Nothing was installed", err)
+		return 1, fmt.Errorf("nothing was installed: %w", err)
 	}
 	switch {
 	case ctx.Err() != nil:
@@ -252,7 +252,7 @@ func (p *plannedInstall) ask(ctx context.Context, dir string, words ...string) e
 		if p.name == "pip" && !p.sources {
 			hint = "\n  Packages that only exist as source are left out here. --allow-source lets pip run their build code"
 		}
-		return fmt.Errorf("%s could not work out what to install (%w):%s%s\n ", p.name, err, said.String(), hint)
+		return fmt.Errorf("%s could not work out what to install (%w):%s%s", p.name, err, said.String(), hint)
 	}
 	return nil
 }

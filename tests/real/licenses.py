@@ -173,7 +173,7 @@ def trial(row, part):
         doc = json.loads(sh("cargo", "metadata", "--format-version", "1", "--locked", "--offline", cwd=folder, env=env).stdout)
         cargo = {(p["name"], p["version"]): p["license"] for p in doc["packages"] if p["source"]}
         mine = {(p["name"], p["version"]): p.get("license") for p in report["packages"]}
-        wrong = [(k, v, mine.get(k)) for k, v in cargo.items() if v != mine.get(k)]
+        wrong = [(k, v, mine.get(k)) for k, v in cargo.items() if names(v) != names(mine.get(k) or "")]
         check(row, len(cargo) > 20 and not wrong, f"cargo itself names the same licence for {len(cargo) - len(wrong)} of {len(cargo)} packages {wrong[:4]}")
     used = [g["license"] for g in report["licenses"] if g["license"] and " " not in g["license"]]
     code, strict = scan(folder, home, "--allow-licenses", ",".join(used[1:]) or "0BSD", offline=True)

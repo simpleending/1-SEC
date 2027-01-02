@@ -303,6 +303,7 @@ func (r *awsRound) alerts() [][]awsFinding {
 type AWSPostureReport struct {
 	State            string             `json:"state"`
 	Account          string             `json:"account_id"`
+	SignIn           string             `json:"sign_in,omitempty"` // the way, never the key
 	Regions          []string           `json:"regions"`
 	LastScan         time.Time          `json:"last_scan"`
 	Checks           []AWSCheckReport   `json:"checks"`
@@ -345,7 +346,7 @@ type AWSFindingReport struct {
 
 func (c *AWSPostureCollector) makeReport(f *awsFacts, r *awsRound) *AWSPostureReport {
 	report := &AWSPostureReport{
-		Account: f.account, Regions: f.regions, LastScan: f.now, FindingsNotKept: r.cut,
+		Account: f.account, SignIn: c.signIn.used(), Regions: f.regions, LastScan: f.now, FindingsNotKept: r.cut,
 		Open: []AWSFindingReport{}, Accepted: []AWSFindingReport{}, Resolved: []AWSFindingReport{},
 		ExpiredAccepted: []string{}, UnusedAccepted: []string{},
 	}

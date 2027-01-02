@@ -34,15 +34,15 @@ jobs:
         shell: bash
         run: |
           go mod verify
-          go build ./... && go vet ./internal/exposure ./internal/modules/supplychain ./cmd/1sec
+          go build ./... && go vet ./internal/exposure ./internal/collect ./internal/modules/supplychain ./cmd/1sec
       - name: staticcheck
         if: matrix.os == 'ubuntu-24.04'
         run: |
           go install honnef.co/go/tools/cmd/staticcheck@v0.7.0
-          "$(go env GOPATH)/bin/staticcheck" -checks='all,-U1000,-ST1000,-ST1005,-S1007,-S1009,-S1039,-SA1019,-SA5011' ./internal/exposure ./internal/modules/supplychain ./cmd/1sec
+          "$(go env GOPATH)/bin/staticcheck" -checks='all,-U1000,-ST1000,-ST1005,-S1007,-S1009,-S1039,-SA1019,-SA5011' ./internal/exposure ./internal/collect ./internal/modules/supplychain ./cmd/1sec
       - name: Unit tests
         shell: bash
-        run: go test ./internal/exposure ./internal/modules/supplychain ./cmd/1sec
+        run: go test ./internal/exposure ./internal/collect ./internal/modules/supplychain ./cmd/1sec
 
   build:
     runs-on: ubuntu-24.04
@@ -60,6 +60,24 @@ jobs:
           name: program
           path: bin
           retention-days: 1
+
+  # real-aws.yml runs this on the release branch. Here it is only for the time of the work.
+  aws:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go test -race -c -o collect.test ./internal/collect
+      - run: |
+          python3.12 -m venv "$RUNNER_TEMP/moto"
+          "$RUNNER_TEMP/moto/bin/pip" install -q --no-deps --require-hashes -r tests/real/moto-requirements.txt
+          echo "127.0.0.1 123456789012.localhost" | sudo tee -a /etc/hosts
+          ONESEC_COLLECT_TEST="$PWD/collect.test" "$RUNNER_TEMP/moto/bin/python" tests/real/aws_posture.py
 
   trial:
     needs: build

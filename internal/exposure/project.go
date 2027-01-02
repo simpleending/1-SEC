@@ -37,6 +37,9 @@ type ReadFile struct {
 type Unchecked struct {
 	Path   string `json:"path,omitempty"`
 	Reason string `json:"reason"`
+
+	// Weakness says that only known weaknesses are in doubt, and no hostile package.
+	Weakness bool `json:"-"`
 }
 
 // Project is what one scan read. Nothing in the folder was run.
@@ -81,7 +84,7 @@ var skippedFolders = map[string]bool{
 
 func (p *Project) unchecked(file, format string, args ...any) {
 	if len(p.Unchecked) < maxUncheckedListed {
-		p.Unchecked = append(p.Unchecked, Unchecked{clean(file, 1024), fmt.Sprintf(format, args...)})
+		p.Unchecked = append(p.Unchecked, Unchecked{Path: clean(file, 1024), Reason: fmt.Sprintf(format, args...)})
 	} else if !p.full {
 		p.full = true
 		p.Unchecked = append(p.Unchecked, Unchecked{Reason: "more places than this list can hold were not checked"})

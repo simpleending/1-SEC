@@ -25,6 +25,7 @@ type Registries struct {
 	npm, pypi, gems, crates, nuget, maven string
 	now                                   func() time.Time
 	client                                *http.Client
+	pause                                 time.Duration // before a second request
 
 	parents answers // descriptions that several Java packages share
 }
@@ -66,7 +67,7 @@ const (
 // NewRegistries asks nobody yet.
 func NewRegistries() *Registries {
 	return &Registries{npm: "https://registry.npmjs.org", pypi: "https://pypi.org", gems: "https://rubygems.org",
-		crates: "https://static.crates.io", nuget: "https://api.nuget.org", maven: "https://repo1.maven.org", now: time.Now, client: &http.Client{
+		crates: "https://static.crates.io", nuget: "https://api.nuget.org", maven: "https://repo1.maven.org", now: time.Now, pause: 5 * time.Second, client: &http.Client{
 			Timeout: 2 * time.Minute,
 			CheckRedirect: func(next *http.Request, before []*http.Request) error {
 				if len(before) > 3 || next.URL.Scheme != "https" || next.URL.Host != before[0].URL.Host {
@@ -352,7 +353,7 @@ func (r *Registries) ask(ctx context.Context, method, address string) (*http.Res
 		case try == 0 && (answer.StatusCode == http.StatusTooManyRequests || answer.StatusCode == http.StatusNotModified || answer.StatusCode >= 500):
 			select {
 			case <-ctx.Done():
-			case <-time.After(5 * time.Second):
+			case <-time.After(r.pause):
 			}
 		default:
 			return nil, fmt.Errorf("the registry answered %d", answer.StatusCode)

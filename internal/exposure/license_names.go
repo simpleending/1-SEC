@@ -43,7 +43,7 @@ var namedLicenses = func() map[string]string {
 
 // vagueLicenses look like a name of the list and say too little.
 var vagueLicenses = map[string]bool{"bsd": true, "apache": true, "gpl": true, "lgpl": true, "agpl": true, "gnu": true, "mpl": true, "epl": true, "psf": true, "cddl": true, "cc-by": true,
-	"artistic": true, "python": true, "custom": true, "other": true, "none": true, "unknown": true, "various": true, "dual": true, "license": true, "copyright": true}
+	"artistic": true, "python": true, "custom": true, "other": true, "none": true, "unknown": true, "various": true, "dual": true, "license": true, "copyright": true, "later": true, "newer": true, "above": true, "version": true}
 
 // readLicense reads an SPDX expression or a usual name. It gives nil for
 // everything that leaves a doubt.

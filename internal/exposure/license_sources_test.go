@@ -65,7 +65,7 @@ func TestLicenseNames(t *testing.T) {
 	for text, want := range map[string]string{
 		"MIT License": "MIT", "The Apache Software License, Version 2.0": "Apache-2.0", "Apache 2.0": "Apache-2.0", "BSD 3-Clause": "BSD-3-Clause", "3-Clause BSD License": "BSD-3-Clause",
 		"GNU General Public License v2 or later (GPLv2+)": "GPL-2.0-or-later", "GNU General Public License v3 (GPLv3)": "GPL-3.0-only", "Eclipse Public License - v 2.0": "EPL-2.0", "MIT OR Apache-2.0": "MIT OR Apache-2.0", "MIT/Apache-2.0": "MIT OR Apache-2.0", "Apache-2.0 / MIT": "Apache-2.0 OR MIT", "MIT/Apache-2.0 AND BSD-2-Clause": "",
-		"BSD": "", "BSD License": "", "Apache": "", "Apache Software License": "", "GPL": "", "MIT OR GPL": "", "Public Domain": "", "": "", "see LICENSE": "", "LicenseRef-Own": "LicenseRef-Own",
+		"BSD": "", "BSD License": "", "Apache": "", "Apache Software License": "", "GPL": "", "MIT OR GPL": "", "Public Domain": "", "": "", "see LICENSE": "", "LicenseRef-Own": "LicenseRef-Own", "Apachev2 or later or GPLv2": "",
 	} {
 		got := ""
 		if l := readLicense(text); l != nil {

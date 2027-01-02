@@ -411,7 +411,9 @@ func scanExit(r scanOutput, o scanOptions) int {
 			}
 		}
 	}
-	if len(r.Unchecked) > 0 && !o.allowUnchecked {
+	// Before an installation without --fail-on, only doubt about hostile packages counts.
+	doubt := func(u exposure.Unchecked) bool { return !o.install || o.failOn != "never" || !u.Weakness }
+	if slices.ContainsFunc(r.Unchecked, doubt) && !o.allowUnchecked {
 		return scanUnchecked
 	}
 	return scanClean

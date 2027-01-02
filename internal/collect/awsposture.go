@@ -30,13 +30,12 @@ import (
 //
 // Environment:
 //
-//	AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and, for temporary credentials,
-//	AWS_SESSION_TOKEN
+//	The names that the tools of AWS use, see awsSignIn.
 type AWSPostureCollector struct {
 	target   string
 	tag      string
 	regions  []string
-	creds    awsCredentials
+	signIn   *awsSignIn
 	interval time.Duration
 	cancel   context.CancelFunc
 	done     chan struct{}
@@ -118,8 +117,10 @@ func (c *AWSPostureCollector) useKeys() error {
 	if c.regions, err = parseAWSRegions(c.target); err != nil {
 		return err
 	}
-	c.creds, err = awsKeys()
-	return err
+	if c.signIn == nil {
+		c.signIn = newAWSSignIn(c.regions[0])
+	}
+	return c.signIn.start()
 }
 
 func (c *AWSPostureCollector) Start(ctx context.Context, bus *core.EventBus, logger zerolog.Logger) error {

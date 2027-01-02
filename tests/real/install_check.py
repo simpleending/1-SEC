@@ -126,7 +126,7 @@ def npm(row):
     sh("rm", "-rf", os.path.join(project, "node_modules"))
     code, text = install(project, bad, "npm", "ci")
     check(row, code == 2 and not ran() and not os.path.exists(os.path.join(project, "node_modules")), f"npm ci with the hostile package in the lock file: exit code {code}")
-    code, text = install(project, bad, "npm", "install", "--global", "trial-top", npm_config_prefix=os.path.join(WORK, "global"))
+    code, text = install(project, bad, "npm", "install", "--global", "trial-top", npm_config_prefix=os.path.join(WORK, "global"), npm_config_registry=address + "/")
     check(row, code == 2 and not ran() and not os.path.exists(os.path.join(WORK, "global/lib/node_modules")), f"npm install --global: exit code {code}")
     code, text = install(project, good, "npm", "install", "no-such-package")
     check(row, code == 1 and "404" in text, f"a package that is not there: exit code {code}, and the words of npm are shown")
@@ -207,6 +207,10 @@ def pip(row):
     sh(sys.executable, "-m", "venv", twin)
     sh(os.path.join(twin, "bin/pip"), "install", "-q", "-r", os.path.join(WORK, "requirements.txt"), timeout=900)
     code, text = install(WORK, DATA, "--update", python, "-m", "pip", "install", "-r", "requirements.txt")
+    with open(os.path.join(WORK, "pinned-requirements.txt"), "w") as f:
+        f.write(sh(os.path.join(twin, "bin/pip"), "freeze").stdout)
+    for f in json.loads(sh(BIN, "scan", "project", os.path.join(WORK, "pinned-requirements.txt"), "--json", "--data-dir", DATA, check_exit=False).stdout)["findings"]:
+        print("    of the real list:", f["kind"], f["id"], f["package"], f["version"], f.get("reasons"), flush=True)
     own = {k: v for k, v in packages().items() if k not in begin and "trial" not in k}
     alone = {p["name"].lower(): p["version"] for p in json.loads(sh(os.path.join(twin, "bin/pip"), "list", "--format", "json").stdout) if p["name"].lower() not in begin}
     check(row, code == 0 and len(own) > 15 and own == alone, f"requests and rich[jupyter] with the real list: exit code {code}, {len(own)} packages in the versions that pip alone takes {set(own.items()) ^ set(alone.items())}")
@@ -264,9 +268,11 @@ def zstd(row):
     for image, scope, ask in IMAGES:
         truth = sorted(x.strip() for x in sh("docker", "run", "--rm", image, *ask).stdout.split("\n") if x.strip())
         lists = {}
+        plain = os.path.join(WORK, "plain-" + image[:6])
+        sh("skopeo", "copy", "-q", "--override-os", "linux", "--override-arch", "amd64", "--dest-decompress", "docker://docker.io/library/" + image, "dir:" + plain, timeout=900)
         for kind in ("gzip", "zstd", "zstd:chunked"):
             path = os.path.join(WORK, re.sub(r"\W", "-", image[:8] + kind) + ".tar")
-            sh("skopeo", "copy", "-q", "--override-os", "linux", "--override-arch", "amd64", "--dest-compress-format", kind, *(["--dest-force-compress-format"] if kind != "gzip" else []), "docker://docker.io/library/" + image, "oci-archive:" + path, timeout=900)
+            sh("skopeo", "copy", "-q", "--dest-compress-format", kind, "dir:" + plain, "oci-archive:" + path, timeout=900)
             with tarfile.open(path) as t:
                 heads = [t.extractfile(m).read(4) for m in t if "/blobs/" in "/" + m.name and m.size > 2000]
             packed = sum(h == b"\x28\xb5\x2f\xfd" for h in heads)

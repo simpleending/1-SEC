@@ -34,7 +34,7 @@ case " $* " in
 	case " $* " in *" --ignore-scripts "*) ;; *) exit 8 ;; esac
 	case " $* " in *" none "*) echo "npm error 404 none" >&2; exit 1 ;; *" nolock "*) exit 0 ;; esac
 	version=2.0.0; name=one
-	case " $* " in *" evil "*) name=evil; version=1.0.0 ;; *" weak "*) version=1.0.0 ;; *" git "*) version=git+ssh ;; esac
+	case " $* " in *" evil "*) name=evil; version=1.0.0 ;; *" weak "*) version=1.0.0 ;; *" odd "*) version=1.x ;; *" git "*) version='git+ssh://git@example.test/git.git#1' ;; esac
 	printf '{"lockfileVersion":3,"packages":{"":{},"node_modules/%s":{"version":"%s"}}}' "$name" "$version" > package-lock.json
 	touch in-the-copy ;;
 *) echo "$npm_config_prefer_offline $*" > "$LOG"; [ "$2" = fails ] && exit 7; exit 0 ;;
@@ -56,6 +56,8 @@ esac
 		{"a weakness", []string{"npm", "add", "weak"}, 0, "true add weak", "GHSA-aaaa-aaaa-aaaa"},
 		{"a weakness that stops", []string{"--fail-on", "high", "npm", "add", "weak"}, scanFound, "", "GHSA-aaaa-aaaa-aaaa"},
 		{"no exact release", []string{"npm", "install", "git"}, scanUnchecked, "", "no exact release"},
+		{"only a weakness in doubt", []string{"npm", "install", "odd"}, 0, "true install odd", "cannot be compared"},
+		{"only a weakness in doubt, and weaknesses stop", []string{"--fail-on", "high", "npm", "install", "odd"}, scanUnchecked, "", "cannot be compared"},
 		{"no data", []string{"--data-dir", t.TempDir(), "npm", "install", "one"}, scanUnchecked, "", "--allow-unchecked installs anyway"},
 		{"no data, allowed", []string{"--data-dir", t.TempDir(), "--allow-unchecked", "npm", "install", "one"}, 0, "true install one", ""},
 		{"only the check", []string{"--check-only", "npm", "install", "one"}, 0, "", ""},

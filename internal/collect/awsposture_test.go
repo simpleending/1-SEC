@@ -245,7 +245,7 @@ func awsFixture(t *testing.T, target string, overrides map[string]awsOverride) (
 	server := httptest.NewServer(fake)
 	t.Cleanup(server.Close)
 	c := NewAWSPostureCollector(target, "")
-	c.endpoint, c.creds = server.URL, awsCredentials{"AKIDEXAMPLE", "secret", "session"}
+	c.endpoint, c.signIn = server.URL, &awsSignIn{now: time.Now, kind: awsFromEnvironment, creds: awsCredentials{"AKIDEXAMPLE", "secret", "session"}}
 	c.pause = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
 	var err error
 	if c.regions, err = parseAWSRegions(target); err != nil {
