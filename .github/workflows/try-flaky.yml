@@ -1,0 +1,18 @@
+name: Try the repaired tests
+on: { push: { branches: [test/signed-try] } }
+permissions: { contents: read }
+jobs:
+  test:
+    strategy: { fail-fast: false, matrix: { part: ["-run Email|Output|Splunk|Elastic|Webhook -count=8 ./internal/core", "-run BrokenCommandLines -count=2 ./internal/modules/runtime", "vet"] } }
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with: { go-version-file: go.mod }
+      - env: { PART: '${{ matrix.part }}' }
+        run: |
+          set -f
+          if [ "$PART" = vet ]; then go vet ./internal/core ./internal/modules/runtime; else go test -race -timeout 12m $PART | grep -v ' INF \| WRN \| ERR ' | tail -40; exit ${PIPESTATUS[0]}; fi
+        shell: bash
