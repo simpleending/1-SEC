@@ -33,11 +33,11 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 - New: [`1sec check directory`](docs/host-check.md#check-an-active-directory) reads the risky settings of an Active Directory over an encrypted connection, or from its export.
 - New: `1sec check --files` reads Terraform source files, not only plans.
 - New: [`1sec scan project --licenses`](docs/project-scan.md#list-of-packages-and-licences) shows the licences of Python, Go, Rust, .NET and Java packages too, from the copies on this computer and, with `--ask-registries`, from the public registries. A licence that is not clear stays unknown.
-- New: [`1sec scan install npm install ...`](docs/project-scan.md#check-packages-before-they-are-installed), also for pip, looks at what would be installed first. A package that is known as hostile, or that was not checked, is then not installed.
+- New: [`1sec scan install npm install ...`](docs/project-scan.md#check-packages-before-they-are-installed), also for pip, looks at what would be installed first. A package that is known as hostile, or that was not checked, is then not installed. For pip it also reads the requirements files first and refuses a line that could run code before the check, such as another package index. Write a place that you trust behind `pip install` yourself.
 - New: `1sec scan project --govulncheck FILE` reads what govulncheck found, and says which weak Go functions your code reaches.
 - New: `1sec scan project` names packages of npm and PyPI whose name is close to a well-known one.
 - New: `1sec scan image` reads layers that are packed with zstd.
-- `1sec scan model` reads [TensorFlow models](docs/optional-checks.md#check-a-model-or-a-dataset) step by step. Before, it only searched them for six names and always said "not fully read".
+- `1sec scan model` reads [TensorFlow models](docs/optional-checks.md#check-model-files-and-training-data) step by step. Before, it only searched them for six names and always said "not fully read".
 - New: Releases have a [deb and an rpm package](docs/service.md#the-deb-and-rpm-packages) for Linux on amd64 and arm64, in the signed list of checksums.
 - `1sec compliance` also shows [what the checks of AWS, clusters, files and GitHub found](docs/host-check.md#see-supporting-evidence-for-a-framework) for each requirement, with the date of each result. No check is unknown, never a pass.
 - New: The engine can repeat the [check of a Kubernetes cluster](docs/deployment-check.md#let-the-engine-repeat-it) every 6 hours and report what is new (source `cluster_posture`, off by default). Single findings can be accepted until a day.
@@ -51,7 +51,7 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 - New: `1sec check crypto` reads the certificates in Java and PKCS#12 key stores and in the Windows certificate store. It tries no password.
 - New: [`1sec check domain --certificates`](docs/optional-checks.md#see-who-got-certificates-for-your-domain) lists the certificates that issuers gave out for your domain, and with `--remember` only the new ones.
 - New: [`1sec check directory --ordinary`](docs/host-check.md#look-at-ordinary-accounts-too) names enabled ordinary accounts that nobody used for 90 days, and people whose passwords never expire. It allows for the days that a domain controller writes the last sign-in late.
-- New: [`1sec scan dataset --odd-labels`](docs/optional-checks.md#check-a-model-or-a-dataset) names rows whose closest texts nearly all have another label. These are hints for a person, and they work for topics, not for opinions.
+- New: [`1sec scan dataset --odd-labels`](docs/optional-checks.md#check-model-files-and-training-data) names rows whose closest texts nearly all have another label. These are hints for a person, and they work for topics, not for opinions.
 - New: the AWS check and the reader for CloudTrail files can read [several AWS accounts](docs/optional-checks.md#read-several-accounts), each through a role with an optional external ID. Each finding names its account, and an account that refuses does not stop the others.
 - New: `1sec check domain --age` and the setting `mail.domain_age` ask the registry how old a mail domain is. Off by default, because the registry learns which name you look at.
 
